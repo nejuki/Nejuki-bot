@@ -1,353 +1,303 @@
-/******************************************************************************************
- * AUTO RESPONDER SYSTEM — ENTERPRISE VIETNAMESE EDITION
- * Discord.js v14
- * Slash Command + Message Listener
- ******************************************************************************************/
-
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
-  EmbedBuilder
+  EmbedBuilder,
 } from "discord.js";
 
-import fs from "fs";
-import path from "path";
+import {
+  getDB,
+  saveDB,
+  reloadDB,
+} from "../events/autoresponder.js";
 
-/* ========================================================================================
- * CẤU HÌNH
- * ====================================================================================== */
+/* =====================================================
+   CONST
+===================================================== */
 
-const DATA_DIR = "./data";
-const DATA_FILE = path.join(DATA_DIR, "autoresponder.json");
-const PER_PAGE = 5;
+const GLOBAL_COOLDOWN = 2; // seconds
 
-/* ========================================================================================
- * STORAGE
- * ====================================================================================== */
+/* =====================================================
+   UTILS
+===================================================== */
 
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR);
-if (!fs.existsSync(DATA_FILE))
-  fs.writeFileSync(DATA_FILE, JSON.stringify({ rules: [] }, null, 2));
-
-function loadDB() {
-  return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-}
-
-function saveDB(data) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
-}
-
-/* ========================================================================================
- * UTIL
- * ====================================================================================== */
-
-function genId() {
-  return Math.random().toString(36).slice(2, 8);
-}
-
-function safeMention(text) {
-  return text
-    .replace(/@everyone/g, "@\u200beveryone")
-    .replace(/@here/g, "@\u200bhere");
-}
-
-/* ========================================================================================
- * SLASH BUILDER
- * ====================================================================================== */
-
-export const data = new SlashCommandBuilder()
-  .setName("autoresponder")
-  .setDescription("Hệ thống trả lời tự động chuyên nghiệp")
-
-  /* ================= TẠO ================= */
-
-  .addSubcommand(sc =>
-    sc
-      .setName("create")
-      .setDescription("Tạo phản hồi tự động mới")
-
-      .addStringOption(o =>
-        o.setName("tukhoa").setDescription("Từ khóa kích hoạt").setRequired(true)
-      )
-
-      .addStringOption(o =>
-        o
-          .setName("kieu")
-          .setDescription("Kiểu khớp")
-          .setRequired(true)
-          .addChoices(
-            { name: "Chứa từ khóa", value: "contains" },
-            { name: "Khớp chính xác", value: "exact" },
-            { name: "Biểu thức Regex", value: "regex" }
-          )
-      )
-
-      .addStringOption(o =>
-        o.setName("traloi").setDescription("Nội dung trả lời").setRequired(true)
-      )
-
-      .addBooleanOption(o =>
-        o.setName("embed").setDescription("Gửi bằng embed")
-      )
-
-      .addIntegerOption(o =>
-        o
-          .setName("cooldown")
-          .setDescription("Thời gian chờ (giây)")
-          .setMinValue(0)
-          .setMaxValue(3600)
-      )
-
-      .addBooleanOption(o =>
-        o.setName("cho_mention").setDescription("Cho phép @everyone / @here")
-      )
-  )
-
-  /* ================= XÓA ================= */
-
-  .addSubcommand(sc =>
-    sc
-      .setName("delete")
-      .setDescription("Xóa phản hồi tự động")
-      .addStringOption(o =>
-        o.setName("id").setDescription("ID rule").setRequired(true)
-      )
-  )
-
-  /* ================= CHỈNH ================= */
-
-  .addSubcommand(sc =>
-    sc
-      .setName("edit")
-      .setDescription("Chỉnh sửa phản hồi tự động")
-
-      .addStringOption(o =>
-        o.setName("id").setDescription("ID rule").setRequired(true)
-      )
-
-      .addStringOption(o =>
-        o.setName("tukhoa").setDescription("Từ khóa mới")
-      )
-
-      .addStringOption(o =>
-        o
-          .setName("kieu")
-          .setDescription("Kiểu khớp mới")
-          .addChoices(
-            { name: "Chứa từ khóa", value: "contains" },
-            { name: "Khớp chính xác", value: "exact" },
-            { name: "Biểu thức Regex", value: "regex" }
-          )
-      )
-
-      .addStringOption(o =>
-        o.setName("traloi").setDescription("Nội dung mới")
-      )
-
-      .addIntegerOption(o =>
-        o
-          .setName("cooldown")
-          .setDescription("Cooldown mới (giây)")
-          .setMinValue(0)
-          .setMaxValue(3600)
-      )
-
-      .addBooleanOption(o =>
-        o.setName("bat").setDescription("Bật / tắt rule")
-      )
-  )
-
-  /* ================= DANH SÁCH ================= */
-
-  .addSubcommand(sc =>
-    sc
-      .setName("list")
-      .setDescription("Xem danh sách phản hồi tự động")
-      .addIntegerOption(o =>
-        o.setName("page").setDescription("Trang").setMinValue(1)
-      )
-  )
-
-  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
-
-/* ========================================================================================
- * SLASH EXECUTION
- * ====================================================================================== */
-
-export async function execute(interaction) {
-  const sub = interaction.options.getSubcommand();
-  const db = loadDB();
-
-  /* ================= CREATE ================= */
-
-  if (sub === "create") {
-    const rule = {
-      id: genId(),
-      keyword: interaction.options.getString("tukhoa"),
-      match: interaction.options.getString("kieu"),
-      reply: interaction.options.getString("traloi"),
-      embed: interaction.options.getBoolean("embed") ?? false,
-      cooldown: interaction.options.getInteger("cooldown") || 0,
-      allowMention: interaction.options.getBoolean("cho_mention") ?? false,
+function ensureGuild(db, gid) {
+  if (!db.guilds[gid]) {
+    db.guilds[gid] = {
       enabled: true,
       lastTrigger: 0,
-      triggerCount: 0
+      rules: [],
     };
-
-    db.rules.push(rule);
-    saveDB(db);
-
-    const embed = new EmbedBuilder()
-      .setColor(0x57f287)
-      .setTitle("✅ Đã tạo phản hồi tự động")
-      .addFields(
-        { name: "ID", value: rule.id, inline: true },
-        { name: "Từ khóa", value: rule.keyword, inline: true },
-        { name: "Kiểu khớp", value: rule.match, inline: true },
-        { name: "Cooldown", value: `${rule.cooldown}s`, inline: true },
-        { name: "Embed", value: rule.embed ? "Có" : "Không", inline: true }
-      );
-
-    return interaction.reply({ embeds: [embed], ephemeral: true });
   }
-
-  /* ================= DELETE ================= */
-
-  if (sub === "delete") {
-    const id = interaction.options.getString("id");
-    const index = db.rules.findIndex(r => r.id === id);
-
-    if (index === -1)
-      return interaction.reply({ content: "❌ Không tìm thấy ID.", ephemeral: true });
-
-    db.rules.splice(index, 1);
-    saveDB(db);
-
-    return interaction.reply({ content: "✅ Đã xóa phản hồi tự động.", ephemeral: true });
-  }
-
-  /* ================= EDIT ================= */
-
-  if (sub === "edit") {
-    const id = interaction.options.getString("id");
-    const rule = db.rules.find(r => r.id === id);
-
-    if (!rule)
-      return interaction.reply({ content: "❌ Không tìm thấy ID.", ephemeral: true });
-
-    if (interaction.options.getString("tukhoa"))
-      rule.keyword = interaction.options.getString("tukhoa");
-
-    if (interaction.options.getString("kieu"))
-      rule.match = interaction.options.getString("kieu");
-
-    if (interaction.options.getString("traloi"))
-      rule.reply = interaction.options.getString("traloi");
-
-    if (interaction.options.getInteger("cooldown") !== null)
-      rule.cooldown = interaction.options.getInteger("cooldown");
-
-    if (interaction.options.getBoolean("bat") !== null)
-      rule.enabled = interaction.options.getBoolean("bat");
-
-    saveDB(db);
-
-    return interaction.reply({ content: "✅ Đã cập nhật phản hồi tự động.", ephemeral: true });
-  }
-
-  /* ================= LIST ================= */
-
-  if (sub === "list") {
-    const page = interaction.options.getInteger("page") || 1;
-    const total = db.rules.length;
-    const maxPage = Math.max(1, Math.ceil(total / PER_PAGE));
-
-    if (page > maxPage)
-      return interaction.reply({ content: `❌ Chỉ có ${maxPage} trang.`, ephemeral: true });
-
-    const start = (page - 1) * PER_PAGE;
-    const items = db.rules.slice(start, start + PER_PAGE);
-
-    const embed = new EmbedBuilder()
-      .setColor(0x5865f2)
-      .setTitle("📋 Danh sách Auto Responder")
-      .setFooter({ text: `Trang ${page}/${maxPage} • Tổng: ${total}` });
-
-    if (!items.length) {
-      embed.setDescription("Chưa có phản hồi tự động nào.");
-    } else {
-      embed.setDescription(
-        items
-          .map(r =>
-            `**ID:** \`${r.id}\`\n` +
-            `• Từ khóa: \`${r.keyword}\`\n` +
-            `• Kiểu: **${r.match}**\n` +
-            `• Cooldown: **${r.cooldown}s**\n` +
-            `• Trạng thái: **${r.enabled ? "Bật" : "Tắt"}**\n` +
-            `• Đã kích hoạt: **${r.triggerCount}** lần`
-          )
-          .join("\n\n")
-      );
-    }
-
-    return interaction.reply({ embeds: [embed], ephemeral: true });
-  }
+  return db.guilds[gid];
 }
 
-/* ========================================================================================
- * MESSAGE LISTENER
- * ====================================================================================== */
+function genId() {
+  return Math.random().toString(36).slice(2, 10);
+}
 
-export async function onMessage(message) {
-  if (!message.guild) return;
-  if (message.author.bot) return;
+function hasPerm(interaction) {
+  if (interaction.memberPermissions.has(PermissionFlagsBits.Administrator))
+    return true;
+  if (interaction.guild.ownerId === interaction.user.id) return true;
+  return false;
+}
 
-  const db = loadDB();
-  const content = message.content.toLowerCase();
-  const now = Date.now();
+/* =====================================================
+   COMMAND
+===================================================== */
 
-  for (const rule of db.rules) {
-    if (!rule.enabled) continue;
+export default {
+  data: new SlashCommandBuilder()
+    .setName("autoresponder")
+    .setDescription("🤖 OPS AutoResponder Control Panel")
 
-    if (rule.cooldown > 0 && now - rule.lastTrigger < rule.cooldown * 1000)
-      continue;
+    /* ---------------- ADD ---------------- */
 
-    let matched = false;
+    .addSubcommand(s =>
+      s.setName("add")
+        .setDescription("➕ Create new auto-response rule")
 
-    if (rule.match === "contains")
-      matched = content.includes(rule.keyword.toLowerCase());
+        .addStringOption(o =>
+          o.setName("type")
+            .setDescription("Trigger match type")
+            .setRequired(true)
+            .addChoices(
+              { name: "equals", value: "equals" },
+              { name: "contains", value: "contains" },
+              { name: "starts", value: "starts" },
+              { name: "ends", value: "ends" },
+              { name: "regex", value: "regex" },
+            ))
 
-    if (rule.match === "exact")
-      matched = content === rule.keyword.toLowerCase();
+        .addStringOption(o =>
+          o.setName("keyword")
+            .setDescription("Trigger keyword or pattern")
+            .setRequired(true))
 
-    if (rule.match === "regex") {
-      try {
-        matched = new RegExp(rule.keyword, "i").test(content);
-      } catch {
-        continue;
+        .addStringOption(o =>
+          o.setName("reply")
+            .setDescription("Reply text | use || for random replies")
+            .setRequired(true))
+
+        .addIntegerOption(o =>
+          o.setName("cooldown")
+            .setDescription("Cooldown per rule (seconds)")
+            .setMinValue(0))
+
+        .addChannelOption(o =>
+          o.setName("channel")
+            .setDescription("Only trigger in this channel"))
+
+        .addRoleOption(o =>
+          o.setName("role")
+            .setDescription("Only trigger for users with this role"))
+
+        .addBooleanOption(o =>
+          o.setName("enabled")
+            .setDescription("Enable rule immediately (default true)"))
+    )
+
+    /* ---------------- REMOVE ---------------- */
+
+    .addSubcommand(s =>
+      s.setName("remove")
+        .setDescription("🗑 Delete rule by ID")
+        .addStringOption(o =>
+          o.setName("id")
+            .setDescription("Rule ID")
+            .setRequired(true))
+    )
+
+    /* ---------------- TOGGLE ---------------- */
+
+    .addSubcommand(s =>
+      s.setName("toggle")
+        .setDescription("⚡ Enable/Disable entire autoresponder system")
+    )
+
+    /* ---------------- RULE TOGGLE ---------------- */
+
+    .addSubcommand(s =>
+      s.setName("rule")
+        .setDescription("🔧 Enable/Disable a rule")
+        .addStringOption(o =>
+          o.setName("id")
+            .setDescription("Rule ID")
+            .setRequired(true))
+    )
+
+    /* ---------------- LIST ---------------- */
+
+    .addSubcommand(s =>
+      s.setName("list")
+        .setDescription("📜 View all rules")
+    )
+
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+  /* ================================================= */
+
+  async execute(interaction, client) {
+    if (!hasPerm(interaction)) {
+      return interaction.reply({
+        content: "⛔ Bạn không có quyền dùng OPS Panel này.",
+        ephemeral: true,
+      });
+    }
+
+    const sub = interaction.options.getSubcommand();
+    const gid = interaction.guild.id;
+
+    reloadDB();
+    const db = getDB();
+    const guild = ensureGuild(db, gid);
+
+    /* ================= ADD ================= */
+
+    if (sub === "add") {
+      const type = interaction.options.getString("type");
+      const keyword = interaction.options.getString("keyword").toLowerCase();
+      const replyRaw = interaction.options.getString("reply");
+      const cooldown = interaction.options.getInteger("cooldown") ?? 5;
+      const channel = interaction.options.getChannel("channel");
+      const role = interaction.options.getRole("role");
+      const enabled = interaction.options.getBoolean("enabled") ?? true;
+
+      const replies = replyRaw.includes("||")
+        ? replyRaw.split("||").map(x => x.trim()).filter(Boolean)
+        : replyRaw.trim();
+
+      const rule = {
+        id: genId(),
+        enabled,
+        type,
+        keyword,
+        reply: replies,
+        cooldown,
+        lastTrigger: 0,
+        channel: channel?.id || null,
+        role: role?.id || null,
+        createdAt: Date.now(),
+      };
+
+      guild.rules.push(rule);
+      saveDB();
+
+      const emb = new EmbedBuilder()
+        .setColor("Green")
+        .setTitle("✅ AutoResponder Rule Created")
+        .addFields(
+          { name: "ID", value: `\`${rule.id}\``, inline: true },
+          { name: "Type", value: rule.type, inline: true },
+          { name: "Keyword", value: `\`${rule.keyword}\`` },
+          {
+            name: "Replies",
+            value: Array.isArray(rule.reply)
+              ? rule.reply.map(r => `• ${r}`).join("\n")
+              : rule.reply,
+          },
+          { name: "Cooldown", value: `${rule.cooldown}s`, inline: true },
+          { name: "Channel", value: channel ? `<#${channel.id}>` : "Any", inline: true },
+          { name: "Role", value: role ? `<@&${role.id}>` : "Any", inline: true },
+          { name: "Status", value: enabled ? "🟢 Enabled" : "🔴 Disabled", inline: true },
+        );
+
+      return interaction.reply({ embeds: [emb], ephemeral: true });
+    }
+
+    /* ================= REMOVE ================= */
+
+    if (sub === "remove") {
+      const id = interaction.options.getString("id");
+      const before = guild.rules.length;
+
+      guild.rules = guild.rules.filter(r => r.id !== id);
+
+      if (before === guild.rules.length) {
+        return interaction.reply({
+          content: "❌ Không tìm thấy rule với ID này.",
+          ephemeral: true,
+        });
       }
+
+      saveDB();
+      return interaction.reply({
+        content: `🗑 Đã xóa rule \`${id}\``,
+        ephemeral: true,
+      });
     }
 
-    if (!matched) continue;
+    /* ================= SYSTEM TOGGLE ================= */
 
-    rule.lastTrigger = now;
-    rule.triggerCount++;
-    saveDB(db);
+    if (sub === "toggle") {
+      guild.enabled = !guild.enabled;
+      saveDB();
 
-    let text = rule.reply;
-    if (!rule.allowMention) text = safeMention(text);
-
-    if (rule.embed) {
-      const embed = new EmbedBuilder()
-        .setColor(0x2b2d31)
-        .setDescription(text);
-      await message.channel.send({ embeds: [embed] });
-    } else {
-      await message.channel.send({ content: text });
+      return interaction.reply({
+        content: guild.enabled
+          ? "🟢 AutoResponder System: **ENABLED**"
+          : "🔴 AutoResponder System: **DISABLED**",
+        ephemeral: true,
+      });
     }
 
-    break; // chỉ kích hoạt 1 rule
-  }
-}
+    /* ================= RULE TOGGLE ================= */
 
-export default { data, execute, onMessage };
+    if (sub === "rule") {
+      const id = interaction.options.getString("id");
+      const rule = guild.rules.find(r => r.id === id);
+
+      if (!rule) {
+        return interaction.reply({
+          content: "❌ Không tìm thấy rule.",
+          ephemeral: true,
+        });
+      }
+
+      rule.enabled = !rule.enabled;
+      saveDB();
+
+      return interaction.reply({
+        content: rule.enabled
+          ? `🟢 Rule \`${id}\` đã bật`
+          : `🔴 Rule \`${id}\` đã tắt`,
+        ephemeral: true,
+      });
+    }
+
+    /* ================= LIST ================= */
+
+    if (sub === "list") {
+      if (!guild.rules.length) {
+        return interaction.reply({
+          content: "📭 Server chưa có auto response rule nào.",
+          ephemeral: true,
+        });
+      }
+
+      const chunks = [];
+      let buf = "";
+
+      for (const r of guild.rules) {
+        const line =
+          `${r.enabled ? "🟢" : "🔴"} \`${r.id}\` | **${r.type}** | ` +
+          `\`${r.keyword}\` | ⏱ ${r.cooldown}s\n`;
+
+        if (buf.length + line.length > 3800) {
+          chunks.push(buf);
+          buf = "";
+        }
+        buf += line;
+      }
+      if (buf) chunks.push(buf);
+
+      const emb = new EmbedBuilder()
+        .setColor("Blurple")
+        .setTitle("📡 AutoResponder Rules")
+        .setDescription(chunks[0])
+        .setFooter({ text: `Total: ${guild.rules.length}` });
+
+      return interaction.reply({ embeds: [emb], ephemeral: true });
+    }
+  },
+};

@@ -1,11 +1,13 @@
 /* ============================================================
- * NEJUKI BOT — CORE RUNTIME (OPS GRADE)
- * Auto Compatible: ESM + CommonJS Commands
+ * NEJUKI BOT — OPS CORE RUNTIME vNEXT
  * ============================================================ */
 
 import fs from "fs";
 import path from "path";
+import os from "os";
+import readline from "readline";
 import dotenv from "dotenv";
+import chokidar from "chokidar";
 import { fileURLToPath, pathToFileURL } from "url";
 import {
   Client,
@@ -13,319 +15,300 @@ import {
   Partials,
   Collection,
   ActivityType,
+  WebhookClient,
 } from "discord.js";
 
-/* ============================================================
- * ENV
- * ============================================================ */
+/* ================= ENV ================= */
 
 dotenv.config();
 
 const ENV = {
   TOKEN: process.env.TOKEN,
-  CHANNEL_LOG: process.env.CHANNEL_ID_LOG,
-  CHANNEL_DEPLOY: process.env.CHANNEL_ID_DEPLOY,
+  STATUS_WEBHOOK: process.env.STATUS_WEBHOOK,
 };
 
 if (!ENV.TOKEN) {
-  console.error("✖ TOKEN missing in .env");
+  console.error("❌ TOKEN missing in .env");
   process.exit(1);
 }
 
-/* ============================================================
- * PATH
- * ============================================================ */
+/* ================= PATH ================= */
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-/* ============================================================
- * LOGGER
- * ============================================================ */
+/* ================= COLOR ================= */
 
-class Log {
-  static C = {
-    reset: "\x1b[0m",
-    dim: "\x1b[90m",
-    ok: "\x1b[32m",
-    info: "\x1b[36m",
-    warn: "\x1b[33m",
-    err: "\x1b[31m",
-    boot: "\x1b[35m",
-    load: "\x1b[34m",
-  };
+const C = {
+  r: "\x1b[0m",
+  red: "\x1b[31m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  blue: "\x1b[34m",
+  magenta: "\x1b[35m",
+  cyan: "\x1b[36m",
+  gray: "\x1b[90m",
+  bold: "\x1b[1m",
+};
 
-  static ts() {
-    return new Date().toLocaleTimeString("vi-VN", { hour12: false });
-  }
+/* ================= LOG ================= */
 
-  static line() {
-    console.log(this.C.dim + "──────────────────────────────────────────────" + this.C.reset);
-  }
-
-  static p(level, scope, msg, color) {
-    console.log(
-      `${this.C.dim}${this.ts()}${this.C.reset} ` +
-      `${color}${level.padEnd(7)}${this.C.reset} ` +
-      `${this.C.dim}[${scope}]${this.C.reset} ${msg}`
-    );
-  }
-
-  static boot(msg) { this.p("BOOT", "SYSTEM", msg, this.C.boot); }
-  static ok(scope, msg) { this.p("OK", scope, msg, this.C.ok); }
-  static info(scope, msg) { this.p("INFO", scope, msg, this.C.info); }
-  static warn(scope, msg) { this.p("WARN", scope, msg, this.C.warn); }
-  static err(scope, msg) { this.p("ERROR", scope, msg, this.C.err); }
-  static load(scope, msg) { this.p("LOAD", scope, msg, this.C.load); }
+function ts() {
+  return new Date().toLocaleTimeString("vi-VN", { hour12: false });
 }
 
-/* ============================================================
- * CLIENT
- * ============================================================ */
+function log(type, scope, msg, color = C.cyan) {
+  console.log(
+    `${C.gray}${ts()}${C.r} ${color}${type.padEnd(7)}${C.r} ${C.gray}[${scope}]${C.r} ${msg}`
+  );
+}
+
+/* ================= LOGO ================= */
+
+function banner() {
+  console.clear();
+  console.log(C.magenta + C.bold);
+  console.log(" ███╗   ██╗███████╗     ██╗██╗   ██╗██╗  ██╗██╗");
+  console.log(" ████╗  ██║██╔════╝     ██║██║   ██║██║ ██╔╝██║");
+  console.log(" ██╔██╗ ██║█████╗       ██║██║   ██║█████╔╝ ██║");
+  console.log(" ██║╚██╗██║██╔══╝  ██   ██║██║   ██║██╔═██╗ ██║");
+  console.log(" ██║ ╚████║███████╗╚█████╔╝╚██████╔╝██║  ██╗██║");
+  console.log(" ╚═╝  ╚═══╝╚══════╝ ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝");
+  console.log(C.cyan + "        NEJUKI BOT — OPS CORE\n" + C.r);
+}
+
+/* ================= PROGRESS ================= */
+
+function progress(p, label = "") {
+  const w = 28;
+  const f = Math.round((p / 100) * w);
+  readline.cursorTo(process.stdout, 0);
+  process.stdout.write(
+    `${C.cyan}[${"█".repeat(f)}${" ".repeat(w - f)}] ${p}% ${label}${C.r}`
+  );
+  if (p >= 100) process.stdout.write("\n");
+}
+
+async function step(a, b, label, delay = 20) {
+  for (let i = a; i <= b; i++) {
+    progress(i, label);
+    await new Promise(r => setTimeout(r, delay));
+  }
+}
+
+/* ================= SAFE IMPORT ================= */
+
+async function smartImport(fp) {
+  try {
+    const m = await import(pathToFileURL(fp) + `?v=${Date.now()}`);
+    return m.default ?? m;
+  } catch {
+    const { createRequire } = await import("module");
+    const r = createRequire(import.meta.url);
+    const m = r(fp);
+    return m.default ?? m;
+  }
+}
+
+/* ================= CLIENT ================= */
 
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.GuildMembers,
     GatewayIntentBits.MessageContent,
   ],
   partials: [Partials.Channel, Partials.Message, Partials.User],
 });
 
-client.prefixCommands = new Collection();
-client.slashCommands = new Collection();
+client.slash = new Collection();
+client.prefix = new Collection();
 
-/* ============================================================
- * SAFE IMPORT (ESM + CJS)
- * ============================================================ */
+/* ================= SCAN ================= */
 
-async function smartImport(filePath) {
-  try {
-    const mod = await import(pathToFileURL(filePath));
-    return mod.default ?? mod;
-  } catch (e) {
-    try {
-      const mod = await import("module").then(m =>
-        m.createRequire(import.meta.url)(filePath)
-      );
-      return mod.default ?? mod;
-    } catch (err) {
-      throw err;
-    }
+function scan(dir) {
+  let res = [];
+  for (const f of fs.readdirSync(dir)) {
+    const full = path.join(dir, f);
+    const s = fs.statSync(full);
+    if (s.isDirectory()) res = res.concat(scan(full));
+    else if (f.endsWith(".js")) res.push(full);
   }
+  return res;
 }
 
-/* ============================================================
- * DISCORD LOG
- * ============================================================ */
-
-async function sendDiscordLog(channelId, content) {
-  if (!channelId) return;
-  try {
-    const ch = await client.channels.fetch(channelId);
-    if (ch?.isTextBased()) await ch.send({ content });
-  } catch {}
-}
-
-/* ============================================================
- * LOAD PREFIX COMMANDS
- * ============================================================ */
+/* ================= LOAD PREFIX ================= */
 
 async function loadPrefix() {
   const dir = path.join(__dirname, "prefix");
-  let ok = 0, fail = 0;
+  let ok = 0;
 
-  if (!fs.existsSync(dir)) {
-    Log.warn("PREFIX", "Folder not found");
-    return { ok, fail };
-  }
+  if (!fs.existsSync(dir)) return ok;
 
-  const files = fs.readdirSync(dir).filter(f => f.endsWith(".js"));
-
-  for (const file of files) {
-    const filePath = path.join(dir, file);
-
+  for (const f of scan(dir)) {
     try {
-      const cmd = await smartImport(filePath);
+      const cmd = await smartImport(f);
+      const name = cmd.name || cmd.config?.name;
+      const run = cmd.execute || cmd.run;
 
-      const name = cmd?.name || cmd?.config?.name;
-      const execute = cmd?.execute || cmd?.run || cmd?.callback;
+      if (!name || typeof run !== "function") continue;
 
-      if (!name || typeof execute !== "function") {
-        Log.warn("PREFIX", `Invalid → ${file}`);
-        fail++;
-        continue;
-      }
+      client.prefix.set(name, { ...cmd, run });
+      for (const a of cmd.aliases || []) client.prefix.set(a, { ...cmd, run });
 
-      const aliases = cmd.aliases || cmd.config?.aliases || [];
-
-      client.prefixCommands.set(name, { ...cmd, execute });
-
-      for (const a of aliases) {
-        client.prefixCommands.set(a, { ...cmd, execute });
-      }
-
-      Log.load("PREFIX", `${name} (${aliases.length} alias)`);
       ok++;
-
-    } catch (e) {
-      Log.err("PREFIX", `Crash → ${file}`);
-      console.error(e);
-      fail++;
-    }
+    } catch {}
   }
-
-  Log.info("PREFIX", `Loaded: ${ok} | Failed: ${fail}`);
-  return { ok, fail };
+  log("LOAD", "PREFIX", `Loaded ${ok}`);
+  return ok;
 }
 
-/* ============================================================
- * LOAD SLASH COMMANDS
- * ============================================================ */
+/* ================= LOAD SLASH ================= */
 
 async function loadSlash() {
   const dir = path.join(__dirname, "commands");
-  let ok = 0, fail = 0;
+  let ok = 0;
 
-  if (!fs.existsSync(dir)) {
-    Log.warn("SLASH", "Folder not found");
-    return { ok, fail };
-  }
+  if (!fs.existsSync(dir)) return ok;
 
-  const files = fs.readdirSync(dir).filter(f => f.endsWith(".js"));
-
-  for (const file of files) {
-    const filePath = path.join(dir, file);
-
+  for (const f of scan(dir)) {
     try {
-      const cmd = await smartImport(filePath);
+      const cmd = await smartImport(f);
+      const data = cmd.data || cmd.command || cmd.builder;
+      const run = cmd.execute || cmd.run;
 
-      const data = cmd?.data || cmd?.command || cmd?.builder;
-      const execute = cmd?.execute || cmd?.run || cmd?.callback;
+      if (!data?.name || typeof run !== "function") continue;
 
-      if (!data?.name || typeof execute !== "function") {
-        Log.warn("SLASH", `Invalid → ${file}`);
-        fail++;
-        continue;
-      }
-
-      client.slashCommands.set(data.name, { ...cmd, execute });
-
-      Log.load("SLASH", `/${data.name}`);
+      client.slash.set(data.name, { ...cmd, run });
       ok++;
-
-    } catch (e) {
-      Log.err("SLASH", `Crash → ${file}`);
-      console.error(e);
-      fail++;
-    }
+    } catch {}
   }
-
-  Log.info("SLASH", `Loaded: ${ok} | Failed: ${fail}`);
-  return { ok, fail };
+  log("LOAD", "SLASH", `Loaded ${ok}`);
+  return ok;
 }
 
-/* ============================================================
- * PREFIX HANDLER
- * ============================================================ */
+/* ================= LOAD EVENTS ================= */
 
-const PREFIX = "nej!";
+async function loadEvents() {
+  const dir = path.join(__dirname, "events");
+  let ok = 0;
 
-client.on("messageCreate", async msg => {
-  if (msg.author.bot || !msg.content.startsWith(PREFIX)) return;
+  if (!fs.existsSync(dir)) return ok;
 
-  const args = msg.content.slice(PREFIX.length).trim().split(/\s+/);
-  const name = args.shift()?.toLowerCase();
+  for (const f of scan(dir)) {
+    try {
+      const ev = await smartImport(f);
+      const name = ev.name;
+      const run = ev.execute || ev.run;
 
-  const cmd = client.prefixCommands.get(name);
-  if (!cmd) return;
+      if (!name || typeof run !== "function") continue;
 
-  try {
-    await cmd.execute(client, msg, args);
-  } catch (e) {
-    Log.err("PREFIX", cmd.name || name);
-    console.error(e);
+      client.on(name, (...a) => run(client, ...a));
+      ok++;
+    } catch {}
   }
-});
+  log("LOAD", "EVENT", `Loaded ${ok}`);
+  return ok;
+}
 
-/* ============================================================
- * SLASH HANDLER
- * ============================================================ */
+/* ================= HOT RELOAD ================= */
+
+function hotReload() {
+  const watch = ["commands", "prefix", "events"].map(d => path.join(__dirname, d));
+  chokidar.watch(watch).on("change", async fp => {
+    log("RELOAD", "HOT", path.basename(fp));
+    if (fp.includes("commands")) await loadSlash();
+    if (fp.includes("prefix")) await loadPrefix();
+  });
+}
+
+/* ================= HANDLERS ================= */
 
 client.on("interactionCreate", async i => {
   if (!i.isChatInputCommand()) return;
-
-  const cmd = client.slashCommands.get(i.commandName);
+  const cmd = client.slash.get(i.commandName);
   if (!cmd) return;
-
   try {
-    await cmd.execute(i, client);
+    await cmd.run(i, client);
   } catch (e) {
-    Log.err("SLASH", i.commandName);
+    log("ERR", "SLASH", i.commandName, C.red);
     console.error(e);
   }
 });
 
-/* ============================================================
- * READY
- * ============================================================ */
-
-client.once("ready", async () => {
-  Log.line();
-  Log.boot("NEJUKI BOT ONLINE");
-  Log.line();
-
-  Log.ok("CLIENT", client.user.tag);
-  Log.info("CLIENT", `Guilds: ${client.guilds.cache.size}`);
-
-  client.user.setPresence({
-    status: "dnd",
-    activities: [{ name: "DailyVibes", type: ActivityType.Listening }],
-  });
-
-  Log.ok("CLIENT", "Presence set");
-
-  await sendDiscordLog(
-    ENV.CHANNEL_LOG,
-    `🟢 **Bot Online**\nUser: ${client.user.tag}\nGuilds: ${client.guilds.cache.size}`
-  );
-
-  Log.line();
+const PREFIX = "nej!";
+client.on("messageCreate", async m => {
+  if (m.author.bot || !m.content.startsWith(PREFIX)) return;
+  const args = m.content.slice(PREFIX.length).trim().split(/\s+/);
+  const name = args.shift().toLowerCase();
+  const cmd = client.prefix.get(name);
+  if (!cmd) return;
+  try {
+    await cmd.run(client, m, args);
+  } catch (e) {
+    log("ERR", "PREFIX", name, C.red);
+    console.error(e);
+  }
 });
 
-/* ============================================================
- * BOOT
- * ============================================================ */
+/* ================= MONITOR ================= */
+
+function monitor() {
+  setInterval(() => {
+    const mem = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
+    const cpu = os.loadavg()[0].toFixed(2);
+    log("STAT", "SYS", `RAM ${mem}MB | CPU ${cpu}`);
+  }, 30_000);
+}
+
+/* ================= READY ================= */
+
+client.once("ready", async () => {
+  log("READY", "CLIENT", client.user.tag, C.green);
+  client.user.setPresence({
+    activities: [{ name: "DailyVibes", type: ActivityType.Listening }],
+    status: "dnd",
+  });
+  monitor();
+
+  if (ENV.STATUS_WEBHOOK) {
+    try {
+      const wh = new WebhookClient({ url: ENV.STATUS_WEBHOOK });
+      await wh.send(`🟢 **Nejuki Bot Online**\nGuilds: ${client.guilds.cache.size}`);
+    } catch {}
+  }
+});
+
+/* ================= BOOT ================= */
 
 (async () => {
-  Log.line();
-  Log.boot("SYSTEM INITIALIZING");
-  Log.line();
+  banner();
+  log("BOOT", "SYSTEM", "Initializing...", C.magenta);
 
-  const p = await loadPrefix();
-  const s = await loadSlash();
+  await step(0, 25, "PREFIX");
+  await loadPrefix();
 
-  await sendDiscordLog(
-    ENV.CHANNEL_DEPLOY,
-    `🚀 **Deploy Complete**\nPrefix: ${p.ok}/${p.ok + p.fail}\nSlash: ${s.ok}/${s.ok + s.fail}`
-  );
+  await step(25, 55, "SLASH");
+  await loadSlash();
 
-  Log.info("BOOT", "Connecting to Discord...");
+  await step(55, 75, "EVENT");
+  await loadEvents();
+
+  hotReload();
+
+  await step(75, 100, "LOGIN");
   await client.login(ENV.TOKEN);
 })();
 
-/* ============================================================
- * SAFETY
- * ============================================================ */
+/* ================= SAFETY ================= */
 
 process.on("unhandledRejection", e => {
-  Log.err("PROCESS", "Unhandled Rejection");
+  log("FATAL", "PROCESS", "UnhandledRejection", C.red);
   console.error(e);
 });
 
 process.on("uncaughtException", e => {
-  Log.err("PROCESS", "Uncaught Exception");
+  log("FATAL", "PROCESS", "UncaughtException", C.red);
   console.error(e);
   process.exit(1);
 });
