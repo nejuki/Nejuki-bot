@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "allowedRole": "1438211112503087144",
+  "modlogChannel": "1440065069600739469",
+  "antiJoinRate": 3,
+  "joinCache": [],
+  "mentionLimit": 5,
+  "userMentionCache": {},
+  "linkFilter": true
+}

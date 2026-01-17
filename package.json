@@ -1,0 +1,40 @@
+{
+  "type": "module",
+  "name": "echo-admin-bot",
+  "version": "1.0.0",
+  "main": "bot.js",
+  "dependencies": {
+    "@discord-player/extractor": "^4.5.1",
+    "@discordjs/builders": "^1.13.1",
+    "@discordjs/rest": "^2.6.0",
+    "@discordjs/voice": "^0.19.0",
+    "@snazzah/davey": "^0.1.7",
+    "acorn": "^8.15.0",
+    "astring": "^1.9.0",
+    "axios": "^1.13.2",
+    "chalk": "^5.6.2",
+    "discord-api-types": "^0.38.32",
+    "discord-player": "^6.7.1",
+    "discord.js": "^14.25.1",
+    "dotenv": "^16.6.1",
+    "google-tts-api": "^2.0.2",
+    "highlight.js": "^11.11.1",
+    "mathjs": "^15.1.0",
+    "nerdamer": "^1.1.13",
+    "node-fetch": "^3.3.2",
+    "opusscript": "^0.0.8",
+    "play-dl": "^1.9.7",
+    "pm2": "^5.3.0",
+    "quick.db": "^9.1.7",
+    "tesseract.js": "^6.0.1",
+    "youtube-sr": "^4.3.12",
+    "yt-search": "^2.13.1"
+  },
+  "description": "",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}
