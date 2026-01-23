@@ -1,67 +1,141 @@
-import { EmbedBuilder } from "discord.js";
-import { loadGiveaways, saveGiveaways } from "../utils/giveawayStore.js";
+/******************************************************************************************
+ * READY EVENT — AUTO SYSTEM BOOTSTRAP
+ * Nejuki Bot | Discord.js v14
+ * Plug & Play systems loader
+ ******************************************************************************************/
 
-function pickWinners(arr, count) {
-  return [...arr].sort(() => 0.5 - Math.random()).slice(0, count);
+import { Events } from "discord.js";
+import fs from "fs";
+import path from "path";
+import { pathToFileURL } from "url";
+
+/* ================= CONFIG ================= */
+
+const SYSTEMS_DIR = path.resolve("systems");
+const DB_DIR = path.resolve("database");
+const AUTOSAVE_INTERVAL = 60_000; // 60s
+
+/* ================= UTIL ================= */
+
+function ensureDir(dir) {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-export default {
-  name: "ready",
-  once: true,
-  async execute(client) {
-    console.log("🎁 Giveaway Nejuki system online");
+function loadJSON(file, fallback) {
+  try {
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, JSON.stringify(fallback, null, 2));
+      return fallback;
+    }
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    console.error(`[DB] Failed to load ${file}`, e);
+    return fallback;
+  }
+}
 
-    setInterval(async () => {
-      const db = loadGiveaways();
+function saveJSON(file, data) {
+  try {
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  } catch (e) {
+    console.error(`[DB] Failed to save ${file}`, e);
+  }
+}
 
-      for (const id in db) {
-        const g = db[id];
-        if (g.ended || Date.now() < g.endAt) continue;
+/* ================= SYSTEM SCAN ================= */
 
-        g.ended = true;
-        saveGiveaways(db);
+async function loadSystems(client) {
+  ensureDir(SYSTEMS_DIR);
+  ensureDir(DB_DIR);
 
-        const channel = await client.channels.fetch(g.channelId).catch(() => null);
-        if (!channel) continue;
+  const files = fs
+    .readdirSync(SYSTEMS_DIR)
+    .filter(f => f.endsWith(".js"));
 
-        const msg = await channel.messages.fetch(g.messageId).catch(() => null);
-        if (!msg) continue;
+  client.systems = new Map();
+  client._autosaveTasks = [];
 
-        const winners = pickWinners(g.participants, g.winners);
+  console.log(`🔍 Scanning systems: ${files.length}`);
 
-        const endEmbed = EmbedBuilder.from(msg.embeds[0])
-          .setColor("#2ecc71")
-          .setTitle("<a:9_bfly9rainbow:1443420424749715557> GIVEAWAY ĐÃ KẾT THÚC <a:9_bfly9rainbow:1443420424749715557>")
-          .addFields({
-            name: "<a:zz_gws_yellow:1447621411094134938> Người chiến thắng",
-            value: winners.length
-              ? winners.map(id => `<@${id}>`).join(", ")
-              : "Không có người tham gia hợp lệ"
-          })
-          .setTimestamp();
+  for (const file of files) {
+    const full = path.join(SYSTEMS_DIR, file);
 
-        await msg.edit({ embeds: [endEmbed] });
+    try {
+      const mod = await import(pathToFileURL(full) + `?v=${Date.now()}`);
+      const system = mod.default;
 
-        for (const uid of winners) {
-          const user = await client.users.fetch(uid).catch(() => null);
-          if (!user) continue;
-
-          user.send({
-            embeds: [
-              new EmbedBuilder()
-                .setColor("#f1c40f")
-                .setTitle("<a:zz_gws_yellow:1447621411094134938> Chúc mừng bạn đã chiến thắng!")
-                .setDescription(`Bạn đã thắng giveaway **${g.prize}**`)
-                .setThumbnail(client.user.displayAvatarURL())
-                .setTimestamp()
-                .setFooter({
-                  text: `Giveaway Nejuki • ${channel.guild.name}`,
-                  iconURL: channel.guild.iconURL()
-                })
-            ]
-          }).catch(() => {});
-        }
+      if (!system?.name || typeof system.init !== "function") {
+        console.warn(`⚠ Invalid system: ${file}`);
+        continue;
       }
-    }, 10_000);
+
+      client.systems.set(system.name, system);
+
+      /* ===== INIT ===== */
+      await system.init(client);
+
+      /* ===== RESTORE ===== */
+      if (typeof system.restore === "function") {
+        const dbFile = path.join(DB_DIR, `${system.name}.json`);
+        const data = loadJSON(dbFile, system.fallback ?? {});
+        await system.restore(client, data);
+      }
+
+      /* ===== AUTOSAVE ===== */
+      if (typeof system.save === "function") {
+        const dbFile = path.join(DB_DIR, `${system.name}.json`);
+
+        const task = () => {
+          try {
+            const data = system.save(client);
+            if (data !== undefined) saveJSON(dbFile, data);
+          } catch (e) {
+            console.error(`[AUTOSAVE] ${system.name}`, e);
+          }
+        };
+
+        client._autosaveTasks.push(task);
+      }
+
+      console.log(`✅ System loaded: ${system.name}`);
+    } catch (e) {
+      console.error(`❌ Failed to load system ${file}`, e);
+    }
+  }
+}
+
+/* ================= AUTOSAVE LOOP ================= */
+
+function startAutosave(client) {
+  if (!client._autosaveTasks?.length) return;
+
+  setInterval(() => {
+    for (const task of client._autosaveTasks) task();
+  }, AUTOSAVE_INTERVAL);
+
+  console.log("💾 Autosave scheduler online");
+}
+
+/* ================= READY EVENT ================= */
+
+export default {
+  name: Events.ClientReady,
+  once: true,
+
+  async execute(client) {
+    console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    console.log(`✅ Logged in as ${client.user.tag}`);
+    console.log("🚀 Booting systems...");
+
+    await loadSystems(client);
+    startAutosave(client);
+
+    client.user.setPresence({
+      activities: [{ name: "/help | Nejuki", type: 0 }],
+      status: "online"
+    });
+
+    console.log("🟢 All systems online");
+    console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
   }
 };
