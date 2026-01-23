@@ -1,12 +1,10 @@
-/* ============================================================
-   NEJUKI BOT — OPS DEPLOY SYSTEM :: ENTERPRISE EDITION
-   Author : Nejuki Ops Runtime
-   Mode   : GLOBAL / GUILD / DRY-RUN / DIFF / EXPORT
-============================================================ */
+/* ============================================================================
+   NEJUKI BOT — OPS DEPLOY SYSTEM :: ENTERPRISE EDITION v2
+   With Error Report + Webhook Log
+============================================================================ */
 
 import fs from "fs";
 import path from "path";
-import os from "os";
 import crypto from "crypto";
 import { fileURLToPath, pathToFileURL } from "url";
 import { REST, Routes } from "discord.js";
@@ -14,9 +12,9 @@ import fetch from "node-fetch";
 import readline from "readline";
 import "dotenv/config";
 
-/* ============================================================
-   COLOR ENGINE
-============================================================ */
+/* ============================================================================
+   COLORS
+============================================================================ */
 const C = {
   r: "\x1b[0m",
   b: "\x1b[1m",
@@ -30,65 +28,58 @@ const C = {
   gray: "\x1b[90m",
 };
 
-/* ============================================================
+/* ============================================================================
    TIME
-============================================================ */
-function now() {
-  return new Date().toLocaleTimeString("vi-VN");
-}
-function date() {
-  return new Date().toLocaleDateString("vi-VN");
-}
+============================================================================ */
+const now = () => new Date().toLocaleTimeString("vi-VN");
+const today = () => new Date().toLocaleDateString("vi-VN");
 
-/* ============================================================
+/* ============================================================================
    FILE LOGGER
-============================================================ */
+============================================================================ */
 const LOG_DIR = path.join(process.cwd(), "logs");
 if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
-
 const LOG_FILE = path.join(LOG_DIR, `deploy-${Date.now()}.log`);
 
-function stripColor(t) {
-  return t.replace(/\x1b\[[0-9;]*m/g, "");
-}
-function fileLog(t) {
-  fs.appendFileSync(LOG_FILE, stripColor(t) + "\n");
-}
+const stripColor = t => t.replace(/\x1b\[[0-9;]*m/g, "");
+const fileLog = t => fs.appendFileSync(LOG_FILE, stripColor(t) + "\n");
 
-/* ============================================================
-   CONSOLE LOGGER
-============================================================ */
-function log(tag, msg, color = C.gray) {
-  const line = `${C.gray}${now()}${C.r} ${C.b}${color}[${tag}]${C.r} ${msg}`;
+/* ============================================================================
+   LOGGER
+============================================================================ */
+function log(level, tag, msg, color = C.gray) {
+  const line =
+    `${C.gray}${now()}${C.r} ` +
+    `${C.b}${color}[${level}]${C.r} ` +
+    `${C.blue}${tag}${C.r} ${msg}`;
+
   console.log(line);
   fileLog(line);
 }
 
-/* ============================================================
-   ASCII LOGO
-============================================================ */
+/* ============================================================================
+   BANNER
+============================================================================ */
 function banner() {
-  const g = [C.magenta, C.blue, C.cyan, C.green, C.yellow, C.red];
-  const logo = [
-    "███╗   ██╗███████╗     ██╗██╗   ██╗██╗  ██╗██╗",
-    "████╗  ██║██╔════╝     ██║██║   ██║██║ ██╔╝██║",
-    "██╔██╗ ██║█████╗       ██║██║   ██║█████╔╝ ██║",
-    "██║╚██╗██║██╔══╝  ██   ██║██║   ██║██╔═██╗ ██║",
-    "██║ ╚████║███████╗╚█████╔╝╚██████╔╝██║  ██╗██║",
-    "╚═╝  ╚═══╝╚══════╝ ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝",
-    "        N E J U K I   O P S   D E P L O Y",
-  ];
   console.clear();
-  console.log("\n");
-  logo.forEach((l, i) => console.log(`${C.b}${g[i % g.length]}${l}${C.r}`));
-  console.log("\n");
+  console.log(
+    `${C.magenta}${C.b}
+███╗   ██╗███████╗     ██╗██╗   ██╗██╗  ██╗██╗
+████╗  ██║██╔════╝     ██║██║   ██║██║ ██╔╝██║
+██╔██╗ ██║█████╗       ██║██║   ██║█████╔╝ ██║
+██║╚██╗██║██╔══╝  ██   ██║██║   ██║██╔═██╗ ██║
+██║ ╚████║███████╗╚█████╔╝╚██████╔╝██║  ██╗██║
+╚═╝  ╚═══╝╚══════╝ ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝
+        N E J U K I   O P S   D E P L O Y
+${C.r}`
+  );
 }
 
-/* ============================================================
-   PROGRESS BAR
-============================================================ */
+/* ============================================================================
+   PROGRESS
+============================================================================ */
 function progress(p, label = "") {
-  const w = 32;
+  const w = 28;
   const f = Math.round((p / 100) * w);
   readline.cursorTo(process.stdout, 0);
   process.stdout.write(
@@ -97,101 +88,95 @@ function progress(p, label = "") {
   if (p >= 100) process.stdout.write("\n");
 }
 
-/* ============================================================
-   CLI FLAGS
-============================================================ */
+/* ============================================================================
+   FLAGS
+============================================================================ */
 const FLAGS = process.argv.slice(2);
 const MODE_GUILD = FLAGS.includes("--guild");
 const MODE_DRY = FLAGS.includes("--dry");
-const MODE_CLEAR = FLAGS.includes("--clear");
 const MODE_EXPORT = FLAGS.includes("--export");
 
-/* ============================================================
+/* ============================================================================
    ENV
-============================================================ */
+============================================================================ */
 banner();
-log("BOOT", "Starting Nejuki OPS Deploy Engine", C.magenta);
+log("INFO", "BOOT", "Starting OPS Deploy Engine", C.magenta);
 
 const { TOKEN, CLIENT_ID, GUILD_ID, DEPLOY_WEBHOOK } = process.env;
 
 if (!TOKEN || !CLIENT_ID) {
-  log("FATAL", "Missing TOKEN or CLIENT_ID", C.red);
+  log("FATAL", "ENV", "Missing TOKEN or CLIENT_ID", C.red);
   process.exit(1);
 }
 
 if (MODE_GUILD && !GUILD_ID) {
-  log("FATAL", "Guild mode enabled but GUILD_ID missing", C.red);
+  log("FATAL", "ENV", "Guild mode but GUILD_ID missing", C.red);
   process.exit(1);
 }
 
-/* ============================================================
+/* ============================================================================
    PATH
-============================================================ */
+============================================================================ */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const COMMANDS_DIR = path.join(__dirname, "commands");
 
-/* ============================================================
-   SCAN FILES
-============================================================ */
+/* ============================================================================
+   SCAN
+============================================================================ */
 function scan(dir) {
-  let r = [];
+  let out = [];
   for (const f of fs.readdirSync(dir)) {
     const full = path.join(dir, f);
     const s = fs.statSync(full);
-    if (s.isDirectory()) r = r.concat(scan(full));
-    else if (f.endsWith(".js")) r.push(full);
+    if (s.isDirectory()) out = out.concat(scan(full));
+    else if (f.endsWith(".js")) out.push(full);
   }
-  return r;
+  return out;
 }
 
-/* ============================================================
-   HASH
-============================================================ */
-function hash(obj) {
-  return crypto
-    .createHash("sha256")
-    .update(JSON.stringify(obj))
-    .digest("hex")
-    .slice(0, 12);
-}
-
-/* ============================================================
-   LOAD COMMANDS
-============================================================ */
+/* ============================================================================
+   META
+============================================================================ */
 const COMMANDS = [];
 const META = {
+  ok: [],
   invalid: [],
   failed: [],
   duplicate: [],
+  errors: [],
 };
 
+/* ============================================================================
+   LOAD COMMANDS
+============================================================================ */
 async function loadCommands() {
-  log("SCAN", "Scanning command folders...", C.cyan);
+  log("INFO", "SCAN", "Scanning command directory...", C.cyan);
 
   if (!fs.existsSync(COMMANDS_DIR)) {
-    log("FATAL", "commands/ directory not found", C.red);
+    log("FATAL", "SCAN", "commands/ directory not found", C.red);
     process.exit(1);
   }
 
   const files = scan(COMMANDS_DIR);
-  log("SCAN", `Found ${files.length} files`, C.cyan);
+  log("INFO", "SCAN", `Found ${files.length} files`, C.cyan);
 
   const nameSet = new Set();
-  let idx = 0;
+  let i = 0;
 
-  for (const f of files) {
-    idx++;
-    progress(Math.round((idx / files.length) * 100), "Loading");
+  for (const file of files) {
+    i++;
+    progress(Math.round((i / files.length) * 100), "Loading");
 
-    const rel = path.relative(COMMANDS_DIR, f);
+    const rel = path.relative(COMMANDS_DIR, file);
 
     try {
-      const mod = await import(pathToFileURL(f) + `?v=${Date.now()}`);
+      const mod = await import(pathToFileURL(file) + `?v=${Date.now()}`);
       const cmd = mod.default;
 
       if (!cmd?.data?.toJSON || typeof cmd.execute !== "function") {
         META.invalid.push(rel);
+        log("WARN", "INVALID", rel, C.yellow);
         continue;
       }
 
@@ -199,32 +184,37 @@ async function loadCommands() {
 
       if (!json.name || !json.description) {
         META.invalid.push(rel);
+        log("WARN", "INVALID", rel, C.yellow);
         continue;
       }
 
       if (nameSet.has(json.name)) {
         META.duplicate.push(json.name);
+        log("ERROR", "DUPLICATE", json.name, C.red);
         continue;
       }
 
       nameSet.add(json.name);
       COMMANDS.push(json);
-    } catch (e) {
+      META.ok.push(json.name);
+    } catch (err) {
       META.failed.push(rel);
+      META.errors.push({ file: rel, error: err.stack || err.message });
+      log("ERROR", "LOAD", `${rel} -> ${err.message}`, C.red);
     }
   }
 
-  log("LOAD", `Valid commands: ${COMMANDS.length}`, C.green);
+  log("INFO", "LOAD", `Valid commands: ${COMMANDS.length}`, C.green);
 }
 
-/* ============================================================
+/* ============================================================================
    REST
-============================================================ */
+============================================================================ */
 const rest = new REST({ version: "10" }).setToken(TOKEN);
 
-/* ============================================================
+/* ============================================================================
    FETCH OLD
-============================================================ */
+============================================================================ */
 async function fetchOld() {
   try {
     const route = MODE_GUILD
@@ -236,28 +226,25 @@ async function fetchOld() {
   }
 }
 
-/* ============================================================
+/* ============================================================================
    DIFF
-============================================================ */
+============================================================================ */
 function diff(oldList, newList) {
   const oldNames = new Set(oldList.map(c => c.name));
   const newNames = new Set(newList.map(c => c.name));
 
-  const added = [];
-  const removed = [];
-
-  for (const n of newNames) if (!oldNames.has(n)) added.push(n);
-  for (const n of oldNames) if (!newNames.has(n)) removed.push(n);
-
-  return { added, removed };
+  return {
+    added: [...newNames].filter(n => !oldNames.has(n)),
+    removed: [...oldNames].filter(n => !newNames.has(n)),
+  };
 }
 
-/* ============================================================
+/* ============================================================================
    DEPLOY
-============================================================ */
-async function deploy(old) {
-  log("MODE", MODE_GUILD ? "GUILD" : "GLOBAL", C.cyan);
-  log("MODE", MODE_DRY ? "DRY RUN" : "LIVE", MODE_DRY ? C.yellow : C.green);
+============================================================================ */
+async function deploy() {
+  log("INFO", "MODE", MODE_GUILD ? "GUILD" : "GLOBAL", C.cyan);
+  log("INFO", "MODE", MODE_DRY ? "DRY RUN" : "LIVE", MODE_DRY ? C.yellow : C.green);
 
   if (MODE_DRY) return "0.00";
 
@@ -270,9 +257,9 @@ async function deploy(old) {
   return ((Date.now() - start) / 1000).toFixed(2);
 }
 
-/* ============================================================
-   EXPORT REPORT
-============================================================ */
+/* ============================================================================
+   EXPORT
+============================================================================ */
 function exportJSON(diffData, time) {
   if (!MODE_EXPORT) return;
 
@@ -287,28 +274,40 @@ function exportJSON(diffData, time) {
 
   const file = path.join(process.cwd(), `deploy-report-${Date.now()}.json`);
   fs.writeFileSync(file, JSON.stringify(out, null, 2));
-  log("EXPORT", `Saved report -> ${file}`, C.green);
+  log("INFO", "EXPORT", `Saved -> ${file}`, C.green);
 }
 
-/* ============================================================
-   WEBHOOK
-============================================================ */
-async function webhook(time, diffData) {
+/* ============================================================================
+   WEBHOOK REPORT
+============================================================================ */
+async function webhookReport(time, diffData) {
   if (!DEPLOY_WEBHOOK) return;
+
+  const errPreview = META.errors
+    .slice(0, 5)
+    .map(e => `• ${e.file}`)
+    .join("\n");
 
   const payload = {
     username: "Nejuki OPS",
     embeds: [
       {
         title: "🚀 Deploy Completed",
-        color: 0x7c3aed,
+        color: META.failed.length ? 0xef4444 : 0x22c55e,
         fields: [
           { name: "Mode", value: MODE_GUILD ? "GUILD" : "GLOBAL", inline: true },
           { name: "Commands", value: String(COMMANDS.length), inline: true },
           { name: "Time", value: `${time}s`, inline: true },
           { name: "Added", value: diffData.added.join(", ") || "None" },
           { name: "Removed", value: diffData.removed.join(", ") || "None" },
+          { name: "Invalid", value: String(META.invalid.length), inline: true },
+          { name: "Failed", value: String(META.failed.length), inline: true },
+          {
+            name: "Error Files",
+            value: errPreview || "None",
+          },
         ],
+        footer: { text: today() },
         timestamp: new Date().toISOString(),
       },
     ],
@@ -320,50 +319,58 @@ async function webhook(time, diffData) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    log("WEBHOOK", "Report sent", C.green);
-  } catch {
-    log("WEBHOOK", "Send failed", C.yellow);
+    log("INFO", "WEBHOOK", "Report sent", C.green);
+  } catch (err) {
+    log("WARN", "WEBHOOK", "Send failed", C.yellow);
   }
 }
 
-/* ============================================================
+/* ============================================================================
    FINAL REPORT
-============================================================ */
+============================================================================ */
 function report(time, diffData) {
   console.log("\n");
-  log("REPORT", "Deployment Summary", C.cyan);
-  log("REPORT", `Commands : ${COMMANDS.length}`, C.green);
-  log("REPORT", `Added    : ${diffData.added.length}`, C.green);
-  log("REPORT", `Removed  : ${diffData.removed.length}`, C.yellow);
-  log("REPORT", `Invalid  : ${META.invalid.length}`, META.invalid.length ? C.yellow : C.gray);
-  log("REPORT", `Failed   : ${META.failed.length}`, META.failed.length ? C.red : C.gray);
-  log("REPORT", `Duplicate: ${META.duplicate.length}`, META.duplicate.length ? C.red : C.gray);
-  log("REPORT", `Time     : ${time}s`, C.magenta);
+  log("INFO", "REPORT", "Deployment Summary", C.cyan);
+  log("INFO", "REPORT", `Commands : ${COMMANDS.length}`, C.green);
+  log("INFO", "REPORT", `Added    : ${diffData.added.length}`, C.green);
+  log("INFO", "REPORT", `Removed  : ${diffData.removed.length}`, C.yellow);
+  log("INFO", "REPORT", `Invalid  : ${META.invalid.length}`, META.invalid.length ? C.yellow : C.gray);
+  log("INFO", "REPORT", `Failed   : ${META.failed.length}`, META.failed.length ? C.red : C.gray);
+  log("INFO", "REPORT", `Duplicate: ${META.duplicate.length}`, META.duplicate.length ? C.red : C.gray);
+  log("INFO", "REPORT", `Time     : ${time}s`, C.magenta);
   console.log("\n");
 }
 
-/* ============================================================
+/* ============================================================================
    PIPELINE
-============================================================ */
+============================================================================ */
 (async () => {
   const startAll = Date.now();
 
   await loadCommands();
+
   if (!COMMANDS.length) {
-    log("FATAL", "No valid commands found", C.red);
+    log("FATAL", "DEPLOY", "No valid commands to deploy", C.red);
     process.exit(1);
   }
 
   const old = await fetchOld();
   const diffData = diff(old, COMMANDS);
 
-  log("DIFF", `Added: ${diffData.added.length}`, C.green);
-  log("DIFF", `Removed: ${diffData.removed.length}`, C.yellow);
+  log("INFO", "DIFF", `Added: ${diffData.added.length}`, C.green);
+  log("INFO", "DIFF", `Removed: ${diffData.removed.length}`, C.yellow);
 
-  const deployTime = await deploy(old);
+  const deployTime = await deploy();
   const total = ((Date.now() - startAll) / 1000).toFixed(2);
 
   report(total, diffData);
   exportJSON(diffData, total);
-  await webhook(deployTime, diffData);
+  await webhookReport(deployTime, diffData);
+
+  if (META.failed.length || META.invalid.length) {
+    log("WARN", "EXIT", "Deploy completed with warnings/errors", C.yellow);
+    process.exit(2);
+  }
+
+  process.exit(0);
 })();

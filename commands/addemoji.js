@@ -1,13 +1,19 @@
 /******************************************************************************************
- * ADD EMOJI — NO FILE IMPORT SYSTEM
+ * /addemoji — BULK EMOJI IMPORT SYSTEM (ENTERPRISE)
  * Discord.js v14
+ * Features:
+ *  - Paste emojis directly (no file upload)
+ *  - Progress embed with bar + ETA
+ *  - Replace by name
+ *  - Sync naming mode
+ *  - Error report file
  ******************************************************************************************/
 
 import {
   SlashCommandBuilder,
   EmbedBuilder,
   PermissionFlagsBits,
-  AttachmentBuilder
+  AttachmentBuilder,
 } from "discord.js";
 import fs from "fs";
 
@@ -15,63 +21,86 @@ import fs from "fs";
  * CONFIG
  * ====================================================================================== */
 
-const MAX_EMOJI = 250;
-const RATE_DELAY = 1200; // ms
+const CONFIG = {
+  MAX_EMOJI_PER_RUN: 250,
+  RATE_DELAY: 1200, // ms (safe for emoji endpoint)
+  EMBED_COLOR_INFO: 0x3498db,
+  EMBED_COLOR_SUCCESS: 0x57f287,
+  EMBED_COLOR_ERROR: 0xed4245,
+};
 
 /* ========================================================================================
  * UTILS
  * ====================================================================================== */
 
-function sleep(ms) {
-  return new Promise(r => setTimeout(r, ms));
-}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function estimateETA(start, done, total) {
   const elapsed = (Date.now() - start) / 1000;
   const rate = done / Math.max(elapsed, 1);
-  return Math.round((total - done) / Math.max(rate, 0.1));
+  return Math.ceil((total - done) / Math.max(rate, 0.1));
 }
 
-/* Parse emojis from text (unicode + custom) */
-function extractEmojis(text) {
-  const custom = [...text.matchAll(/<(a?):(\w+):(\d+)>/g)].map(m => ({
+function progressBar(done, total, size = 14) {
+  const filled = Math.round((done / total) * size);
+  return "🟩".repeat(filled) + "⬛".repeat(size - filled);
+}
+
+/* Extract ONLY custom emojis */
+function extractCustomEmojis(text) {
+  return [...text.matchAll(/<(a?):(\w+):(\d+)>/g)].map(m => ({
     animated: !!m[1],
     name: m[2],
     id: m[3],
     url: `https://cdn.discordapp.com/emojis/${m[3]}.${
       m[1] ? "gif" : "png"
-    }?quality=lossless`
+    }?quality=lossless`,
   }));
+}
 
-  return custom;
+function buildProgressEmbed({ done, total, added, failed, eta }) {
+  return new EmbedBuilder()
+    .setColor(CONFIG.EMBED_COLOR_INFO)
+    .setTitle("🚀 Import Emoji Đang Diễn Ra")
+    .setDescription(
+      `**Tiến trình:** ${done}/${total}\n` +
+      `${progressBar(done, total)}\n\n` +
+      `⏳ **ETA:** ${eta}s`
+    )
+    .addFields(
+      { name: "✅ Added", value: String(added), inline: true },
+      { name: "❌ Failed", value: String(failed), inline: true },
+      { name: "📦 Total", value: String(total), inline: true },
+    )
+    .setTimestamp();
 }
 
 /* ========================================================================================
- * SLASH COMMAND
+ * COMMAND DATA
  * ====================================================================================== */
 
 export const data = new SlashCommandBuilder()
   .setName("addemoji")
-  .setDescription("Add emoji bằng cách dán emoji trực tiếp (không cần file)")
+  .setDescription("➕ Import nhiều emoji bằng cách dán trực tiếp (không cần file)")
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageEmojisAndStickers)
 
   .addStringOption(o =>
     o
       .setName("emojis")
-      .setDescription("Dán emoji vào đây (có thể nhiều emoji)")
+      .setDescription("Dán emoji custom vào đây (có thể nhiều emoji)")
       .setRequired(true)
   )
 
   .addBooleanOption(o =>
-    o.setName("sync_name").setDescription("Đồng bộ toàn bộ tên emoji")
+    o.setName("sync_name").setDescription("Đồng bộ tên theo format name_1, name_2...")
   )
 
   .addStringOption(o =>
-    o.setName("name").setDescription("Tên emoji dùng chung khi sync")
+    o.setName("name").setDescription("Tên gốc khi bật sync_name")
   )
 
   .addBooleanOption(o =>
-    o.setName("replace").setDescription("Xóa emoji trùng tên")
+    o.setName("replace").setDescription("Xóa emoji trùng tên trước khi thêm")
   );
 
 /* ========================================================================================
@@ -81,110 +110,134 @@ export const data = new SlashCommandBuilder()
 export async function execute(interaction) {
   await interaction.deferReply();
 
-  const input = interaction.options.getString("emojis");
-  const syncName = interaction.options.getBoolean("sync_name") ?? false;
-  const baseName = interaction.options.getString("name") || "emoji";
-  const replace = interaction.options.getBoolean("replace") ?? false;
+  try {
+    /* ================= OPTIONS ================= */
 
-  const guild = interaction.guild;
+    const input = interaction.options.getString("emojis");
+    const syncName = interaction.options.getBoolean("sync_name") ?? false;
+    const baseName = interaction.options.getString("name") || "emoji";
+    const replace = interaction.options.getBoolean("replace") ?? false;
 
-  const emojis = extractEmojis(input);
+    const guild = interaction.guild;
 
-  if (!emojis.length) {
-    return interaction.editReply("❌ Không tìm thấy emoji custom hợp lệ.");
-  }
+    /* ================= PARSE ================= */
 
-  if (emojis.length > MAX_EMOJI) {
-    return interaction.editReply(`❌ Tối đa ${MAX_EMOJI} emoji mỗi lần.`);
-  }
+    const emojis = extractCustomEmojis(input);
 
-  const slotsLeft = guild.maximumEmojis - guild.emojis.cache.size;
-  if (emojis.length > slotsLeft) {
-    return interaction.editReply(
-      `❌ Server chỉ còn ${slotsLeft} slot emoji.`
-    );
-  }
+    if (!emojis.length) {
+      return interaction.editReply("❌ Không tìm thấy emoji custom hợp lệ.");
+    }
 
-  /* ================= EMBED INIT ================= */
+    if (emojis.length > CONFIG.MAX_EMOJI_PER_RUN) {
+      return interaction.editReply(
+        `❌ Mỗi lần chỉ import tối đa **${CONFIG.MAX_EMOJI_PER_RUN}** emoji.`
+      );
+    }
 
-  let added = 0;
-  let failed = 0;
-  const errors = [];
-  const start = Date.now();
+    const slotsLeft = guild.maximumEmojis - guild.emojis.cache.size;
+    if (emojis.length > slotsLeft) {
+      return interaction.editReply(
+        `❌ Server chỉ còn **${slotsLeft}** slot emoji.`
+      );
+    }
 
-  const embed = new EmbedBuilder()
-    .setColor(0x3498db)
-    .setTitle("🚀 Đang import Emoji...")
-    .setDescription("Bắt đầu xử lý...")
-    .addFields(
-      { name: "✅ Added", value: "0", inline: true },
-      { name: "❌ Failed", value: "0", inline: true },
-      { name: "⏳ ETA", value: "...", inline: true }
-    )
-    .setTimestamp();
+    /* ================= INIT ================= */
 
-  await interaction.editReply({ embeds: [embed] });
+    let added = 0;
+    let failed = 0;
+    const errors = [];
+    const start = Date.now();
 
-  /* ================= PROCESS ================= */
+    await interaction.editReply({
+      embeds: [
+        buildProgressEmbed({
+          done: 0,
+          total: emojis.length,
+          added: 0,
+          failed: 0,
+          eta: "...",
+        }),
+      ],
+    });
 
-  for (let i = 0; i < emojis.length; i++) {
-    const e = emojis[i];
-    const name = syncName ? `${baseName}_${i + 1}` : e.name;
+    /* ================= PROCESS ================= */
 
-    try {
-      if (replace) {
-        const old = guild.emojis.cache.find(x => x.name === name);
-        if (old) await old.delete("Replace emoji");
+    for (let i = 0; i < emojis.length; i++) {
+      const e = emojis[i];
+      const name = syncName ? `${baseName}_${i + 1}` : e.name;
+
+      try {
+        if (replace) {
+          const old = guild.emojis.cache.find(x => x.name === name);
+          if (old) await old.delete("Replace emoji by /addemoji");
+        }
+
+        await guild.emojis.create({
+          attachment: e.url,
+          name,
+        });
+
+        added++;
+      } catch (err) {
+        failed++;
+        errors.push(`[${name}] ${err?.message || "Unknown error"}`);
       }
 
-      await guild.emojis.create({
-        attachment: e.url,
-        name
-      });
+      if (i % 4 === 0 || i === emojis.length - 1) {
+        const eta = estimateETA(start, i + 1, emojis.length);
 
-      added++;
-    } catch (err) {
-      failed++;
-      errors.push(`[${name}] ${err.message}`);
+        await interaction.editReply({
+          embeds: [
+            buildProgressEmbed({
+              done: i + 1,
+              total: emojis.length,
+              added,
+              failed,
+              eta,
+            }),
+          ],
+        });
+      }
+
+      await sleep(CONFIG.RATE_DELAY);
     }
 
-    if (i % 5 === 0 || i === emojis.length - 1) {
-      const eta = estimateETA(start, i + 1, emojis.length);
+    /* ================= ERROR FILE ================= */
 
-      embed.data.fields[0].value = String(added);
-      embed.data.fields[1].value = String(failed);
-      embed.data.fields[2].value = `${eta}s`;
+    let files = [];
 
-      embed.setDescription(`📦 ${i + 1}/${emojis.length} emoji`);
-
-      await interaction.editReply({ embeds: [embed] });
+    if (errors.length) {
+      const path = `emoji_errors_${Date.now()}.txt`;
+      fs.writeFileSync(path, errors.join("\n"));
+      files.push(new AttachmentBuilder(path));
+      setTimeout(() => fs.existsSync(path) && fs.unlinkSync(path), 60_000);
     }
 
-    await sleep(RATE_DELAY);
+    /* ================= DONE ================= */
+
+    const doneEmbed = new EmbedBuilder()
+      .setColor(failed ? CONFIG.EMBED_COLOR_ERROR : CONFIG.EMBED_COLOR_SUCCESS)
+      .setTitle("✅ Import Emoji Hoàn Tất")
+      .setDescription(
+        `🎉 Đã xử lý xong **${emojis.length}** emoji.\n\n` +
+        `✅ **Added:** ${added}\n` +
+        `❌ **Failed:** ${failed}`
+      )
+      .setFooter({
+        text: `Requested by ${interaction.user.tag}`,
+        iconURL: interaction.user.displayAvatarURL({ dynamic: true }),
+      })
+      .setTimestamp();
+
+    await interaction.editReply({ embeds: [doneEmbed], files });
+
+  } catch (err) {
+    console.error("[ADD EMOJI ERROR]", err);
+
+    await interaction.editReply(
+      "❌ Có lỗi xảy ra trong quá trình import emoji."
+    );
   }
-
-  /* ================= ERROR FILE ================= */
-
-  let files = [];
-  if (errors.length) {
-    fs.writeFileSync("emoji_errors.txt", errors.join("\n"));
-    files.push(new AttachmentBuilder("emoji_errors.txt"));
-  }
-
-  /* ================= DONE ================= */
-
-  const done = new EmbedBuilder()
-    .setColor(0x57f287)
-    .setTitle("✅ Import Emoji Hoàn Tất")
-    .addFields(
-      { name: "Added", value: String(added), inline: true },
-      { name: "Failed", value: String(failed), inline: true }
-    )
-    .setTimestamp();
-
-  await interaction.editReply({ embeds: [done], files });
-
-  if (fs.existsSync("emoji_errors.txt")) fs.unlinkSync("emoji_errors.txt");
 }
 
 export default { data, execute };

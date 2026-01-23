@@ -9,7 +9,25 @@ import {
 } from "discord.js";
 
 /* =====================================================
-   /SERVER — OPS PANEL PRO
+   CONSTANTS
+===================================================== */
+
+const TOTAL_PAGES = 4;
+
+const COLORS = {
+  OVERVIEW: 0x8b5cf6,
+  MEMBERS: 0x22c55e,
+  SECURITY: 0xef4444,
+  BOOST: 0xf59e0b,
+};
+
+const BUTTONS = {
+  PREV: "srv_prev",
+  NEXT: "srv_next",
+};
+
+/* =====================================================
+   SLASH COMMAND
 ===================================================== */
 
 export const data = new SlashCommandBuilder()
@@ -26,62 +44,78 @@ export const data = new SlashCommandBuilder()
    UTILS
 ===================================================== */
 
-function verification(level) {
-  return {
+function getVerificationLabel(level) {
+  const map = {
     [GuildVerificationLevel.None]: "Không",
     [GuildVerificationLevel.Low]: "Thấp",
     [GuildVerificationLevel.Medium]: "Trung bình",
     [GuildVerificationLevel.High]: "Cao",
     [GuildVerificationLevel.VeryHigh]: "Rất cao",
-  }[level] || "Không rõ";
+  };
+
+  return map[level] ?? "Không rõ";
 }
 
-function footer(client, page) {
+function buildFooter(client, page) {
   return {
-    text: `Nejuki Bot • Server OPS • Page ${page}/4`,
+    text: `Nejuki Bot • Server OPS • Page ${page}/${TOTAL_PAGES}`,
     iconURL: client.user.displayAvatarURL(),
   };
 }
 
+function safeIcon(guild, size = 256) {
+  return guild.iconURL({ size, extension: "png" }) || null;
+}
+
+function safeBanner(guild, size = 1024) {
+  return guild.bannerURL({ size, extension: "png" }) || null;
+}
+
 /* =====================================================
-   PAGES
+   EMBED PAGES
 ===================================================== */
 
-function pageOverview(g, owner, client) {
+function buildOverviewPage(guild, owner, client) {
   return new EmbedBuilder()
-    .setColor(0x8b5cf6)
+    .setColor(COLORS.OVERVIEW)
     .setAuthor({
-      name: g.name,
-      iconURL: g.iconURL({ size: 256, extension: "png" }),
+      name: guild.name,
+      iconURL: safeIcon(guild),
     })
-    .setThumbnail(g.iconURL({ size: 256, extension: "png" }))
-    .setImage(g.bannerURL({ size: 1024, extension: "png" }))
+    .setThumbnail(safeIcon(guild))
+    .setImage(safeBanner(guild))
     .setTitle("📊 TỔNG QUAN MÁY CHỦ")
     .addFields(
-      { name: "🆔 Server ID", value: `\`${g.id}\``, inline: true },
-      { name: "👑 Owner", value: owner ? `<@${owner.id}>` : "Không rõ", inline: true },
+      { name: "🆔 Server ID", value: `\`${guild.id}\``, inline: true },
+      {
+        name: "👑 Owner",
+        value: owner ? `<@${owner.id}>` : "Không rõ",
+        inline: true,
+      },
       {
         name: "📅 Ngày tạo",
-        value: `<t:${Math.floor(g.createdTimestamp / 1000)}:F>`,
+        value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:F>`,
         inline: false,
       }
     )
-    .setFooter(footer(client, 1))
+    .setFooter(buildFooter(client, 1))
     .setTimestamp();
 }
 
-function pageMembers(g, client) {
-  const members = g.memberCount;
-  const bots = g.members.cache.filter(m => m.user.bot).size;
-  const ch = g.channels.cache;
+function buildMembersPage(guild, client) {
+  const members = guild.memberCount;
+  const bots = guild.members.cache.filter(m => m.user.bot).size;
+  const channels = guild.channels.cache;
+
+  const count = type => channels.filter(c => c.type === type).size;
 
   return new EmbedBuilder()
-    .setColor(0x22c55e)
+    .setColor(COLORS.MEMBERS)
     .setTitle("👥 MEMBERS & CHANNELS")
-    .setThumbnail(g.iconURL({ size: 256 }))
+    .setThumbnail(safeIcon(guild))
     .addFields(
       {
-        name: "👥 Members",
+        name: "👥 Thành viên",
         value:
           `Tổng: **${members}**\n` +
           `🧍 Người: **${members - bots}**\n` +
@@ -89,50 +123,50 @@ function pageMembers(g, client) {
         inline: true,
       },
       {
-        name: "💬 Channels",
+        name: "💬 Kênh",
         value:
-          `Text: **${ch.filter(c => c.type === ChannelType.GuildText).size}**\n` +
-          `Voice: **${ch.filter(c => c.type === ChannelType.GuildVoice).size}**\n` +
-          `Forum: **${ch.filter(c => c.type === ChannelType.GuildForum).size}**\n` +
-          `Stage: **${ch.filter(c => c.type === ChannelType.GuildStageVoice).size}**`,
+          `Text: **${count(ChannelType.GuildText)}**\n` +
+          `Voice: **${count(ChannelType.GuildVoice)}**\n` +
+          `Forum: **${count(ChannelType.GuildForum)}**\n` +
+          `Stage: **${count(ChannelType.GuildStageVoice)}**`,
         inline: true,
       },
       {
         name: "🎭 Roles",
-        value: `**${g.roles.cache.size}**`,
+        value: `**${guild.roles.cache.size}**`,
         inline: true,
       },
       {
         name: "😀 Emoji / Sticker",
         value:
-          `Emoji: **${g.emojis.cache.size}**\n` +
-          `Sticker: **${g.stickers.cache.size}**`,
+          `Emoji: **${guild.emojis.cache.size}**\n` +
+          `Sticker: **${guild.stickers.cache.size}**`,
         inline: true,
       }
     )
-    .setFooter(footer(client, 2))
+    .setFooter(buildFooter(client, 2))
     .setTimestamp();
 }
 
-function pageSecurity(g, client) {
+function buildSecurityPage(guild, client) {
   return new EmbedBuilder()
-    .setColor(0xef4444)
+    .setColor(COLORS.SECURITY)
     .setTitle("🛡 SECURITY & SYSTEM")
-    .setThumbnail(g.iconURL({ size: 256 }))
+    .setThumbnail(safeIcon(guild))
     .addFields(
       {
         name: "🔐 Verification",
-        value: `**${verification(g.verificationLevel)}**`,
+        value: `**${getVerificationLabel(guild.verificationLevel)}**`,
         inline: true,
       },
       {
         name: "🔑 MFA",
-        value: g.mfaLevel === 1 ? "Bật" : "Tắt",
+        value: guild.mfaLevel === 1 ? "Bật" : "Tắt",
         inline: true,
       },
       {
         name: "🚨 NSFW Level",
-        value: `${g.nsfwLevel}`,
+        value: `${guild.nsfwLevel}`,
         inline: true,
       },
       {
@@ -141,26 +175,26 @@ function pageSecurity(g, client) {
         inline: true,
       }
     )
-    .setFooter(footer(client, 3))
+    .setFooter(buildFooter(client, 3))
     .setTimestamp();
 }
 
-function pageBoost(g, client) {
+function buildBoostPage(guild, client) {
   const features =
-    g.features.length > 0
-      ? g.features.map(f => `\`${f}\``).slice(0, 12).join(", ")
+    guild.features.length > 0
+      ? guild.features.map(f => `\`${f}\``).slice(0, 12).join(", ")
       : "Không có";
 
   return new EmbedBuilder()
-    .setColor(0xf59e0b)
+    .setColor(COLORS.BOOST)
     .setTitle("🚀 BOOST & FEATURES")
-    .setThumbnail(g.iconURL({ size: 256 }))
+    .setThumbnail(safeIcon(guild))
     .addFields(
       {
         name: "🚀 Boost",
         value:
-          `Level: **${g.premiumTier}**\n` +
-          `Boosts: **${g.premiumSubscriptionCount || 0}**`,
+          `Level: **${guild.premiumTier}**\n` +
+          `Boosts: **${guild.premiumSubscriptionCount || 0}**`,
         inline: true,
       },
       {
@@ -169,27 +203,27 @@ function pageBoost(g, client) {
         inline: false,
       }
     )
-    .setFooter(footer(client, 4))
+    .setFooter(buildFooter(client, 4))
     .setTimestamp();
 }
 
 /* =====================================================
-   BUTTONS
+   BUTTON CONTROLS
 ===================================================== */
 
-function controls(page) {
+function buildControls(page) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setCustomId("srv_prev")
+      .setCustomId(BUTTONS.PREV)
       .setEmoji("⬅️")
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(page === 1),
+      .setDisabled(page <= 1),
 
     new ButtonBuilder()
-      .setCustomId("srv_next")
+      .setCustomId(BUTTONS.NEXT)
       .setEmoji("➡️")
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(page === 4)
+      .setDisabled(page >= TOTAL_PAGES)
   );
 }
 
@@ -200,43 +234,51 @@ function controls(page) {
 export async function execute(interaction, client) {
   if (interaction.options.getSubcommand() !== "info") return;
 
-  const g = interaction.guild;
-  const owner = await g.fetchOwner().catch(() => null);
+  const guild = interaction.guild;
+  const owner = await guild.fetchOwner().catch(() => null);
 
   const pages = [
-    () => pageOverview(g, owner, client),
-    () => pageMembers(g, client),
-    () => pageSecurity(g, client),
-    () => pageBoost(g, client),
+    () => buildOverviewPage(guild, owner, client),
+    () => buildMembersPage(guild, client),
+    () => buildSecurityPage(guild, client),
+    () => buildBoostPage(guild, client),
   ];
 
-  let page = 1;
+  let currentPage = 1;
 
-  const msg = await interaction.reply({
+  const message = await interaction.reply({
     embeds: [pages[0]()],
-    components: [controls(page)],
+    components: [buildControls(currentPage)],
     fetchReply: true,
   });
 
-  const collector = msg.createMessageComponentCollector({
+  const collector = message.createMessageComponentCollector({
     time: 120_000,
     filter: i => i.user.id === interaction.user.id,
   });
 
   collector.on("collect", async i => {
-    if (i.customId === "srv_next" && page < 4) page++;
-    if (i.customId === "srv_prev" && page > 1) page--;
+    switch (i.customId) {
+      case BUTTONS.NEXT:
+        if (currentPage < TOTAL_PAGES) currentPage++;
+        break;
+      case BUTTONS.PREV:
+        if (currentPage > 1) currentPage--;
+        break;
+    }
 
     await i.update({
-      embeds: [pages[page - 1]()],
-      components: [controls(page)],
+      embeds: [pages[currentPage - 1]()],
+      components: [buildControls(currentPage)],
     });
   });
 
   collector.on("end", async () => {
     try {
-      await msg.edit({ components: [] });
-    } catch {}
+      await message.edit({ components: [] });
+    } catch (err) {
+      // message deleted / missing permissions
+    }
   });
 }
 

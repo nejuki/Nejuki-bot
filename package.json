@@ -24,6 +24,7 @@
     "mathjs": "^15.1.0",
     "nerdamer": "^1.1.13",
     "node-fetch": "^3.3.2",
+    "openai": "^6.16.0",
     "opusscript": "^0.0.8",
     "play-dl": "^1.9.7",
     "pm2": "^5.3.0",
