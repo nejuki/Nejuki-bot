@@ -1,7 +1,7 @@
 /******************************************************************************************
- * /say — ADMIN ANNOUNCEMENT SYSTEM (ENTERPRISE)
- * Discord.js v14
- * Style: safe, scalable, maintainable
+ * /say — OPS CORE ENTERPRISE ANNOUNCEMENT SYSTEM
+ * Discord.js v14+
+ * Author: Nejuki OPS Core
  ******************************************************************************************/
 
 import {
@@ -11,18 +11,55 @@ import {
   EmbedBuilder,
 } from "discord.js";
 
-/* ========================================================================================
- * CONFIG
- * ====================================================================================== */
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+/* ===================================================================================== */
+/* PATHS & CONFIG */
+/* ===================================================================================== */
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const LOG_PATH = path.resolve(__dirname, "../database/sayLogs.json");
 
 const CONFIG = {
-  DEFAULT_COLOR: 0x2f3136,
-  MAX_DELETE_TIME: 60 * 60, // 1 hour
+  DEFAULT_COLOR: 0x5865f2,
+  MAX_SPAM: 15,
+  MAX_DELAY: 300,
+  MAX_INTERVAL: 120,
+  MAX_DELETE: 3600,
+  MAX_TEXT: 3500,
 };
 
-/* ========================================================================================
- * UTILS
- * ====================================================================================== */
+/* ===================================================================================== */
+/* INIT FILES */
+/* ===================================================================================== */
+
+function ensureLogFile() {
+  if (!fs.existsSync(LOG_PATH)) {
+    fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
+    fs.writeFileSync(LOG_PATH, JSON.stringify([], null, 2));
+  }
+}
+
+function writeLog(entry) {
+  try {
+    ensureLogFile();
+    const data = JSON.parse(fs.readFileSync(LOG_PATH, "utf8"));
+    data.push(entry);
+    fs.writeFileSync(LOG_PATH, JSON.stringify(data, null, 2));
+  } catch (err) {
+    console.error("[SAY][LOG ERROR]", err);
+  }
+}
+
+/* ===================================================================================== */
+/* UTILS */
+/* ===================================================================================== */
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function parseHexColor(input) {
   if (!input) return CONFIG.DEFAULT_COLOR;
@@ -30,215 +67,248 @@ function parseHexColor(input) {
   return parseInt(input.replace("#", ""), 16);
 }
 
-function buildMentions({
-  everyone,
-  here,
-  user,
-  role,
-}) {
-  let out = "";
-
-  if (everyone) out += "@everyone ";
-  if (here) out += "@here ";
-  if (user) out += `${user} `;
-  if (role) out += `${role} `;
-
-  return out.trim();
+function sanitizeMentions(text) {
+  if (!text) return text;
+  return text
+    .replace(/@everyone/g, "@\u200beveryone")
+    .replace(/@here/g, "@\u200bhere");
 }
 
-function hasPermission(interaction) {
-  return interaction.memberPermissions.has(PermissionFlagsBits.Administrator);
+function buildMentionText({ everyone, here, user, role }) {
+  const arr = [];
+  if (everyone) arr.push("@everyone");
+  if (here) arr.push("@here");
+  if (user) arr.push(`<@${user.id}>`);
+  if (role) arr.push(`<@&${role.id}>`);
+  return arr.join(" ");
 }
 
-function canMentionEveryone(interaction) {
-  return interaction.guild.members.me.permissions.has(
-    PermissionFlagsBits.MentionEveryone
-  );
+function chunkDelete(messages, delay = 1200) {
+  return (async () => {
+    for (const m of messages) {
+      try { await m.delete(); } catch {}
+      await sleep(delay);
+    }
+  })();
 }
 
-/* ========================================================================================
- * COMMAND DATA
- * ====================================================================================== */
+/* ===================================================================================== */
+/* COMMAND DATA */
+/* ===================================================================================== */
 
 export const data = new SlashCommandBuilder()
   .setName("say")
-  .setDescription("🗣️ Bot gửi tin nhắn thay bạn (Admin only)")
+  .setDescription("📢 OPS Core Announcement System (Enterprise)")
+
   .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
 
   .addStringOption(o =>
-    o.setName("message")
-      .setDescription("Nội dung cần gửi")
-      .setRequired(true)
+    o.setName("message").setDescription("Nội dung gửi").setRequired(true)
   )
 
   .addBooleanOption(o =>
-    o.setName("embed")
-      .setDescription("Gửi dưới dạng embed")
+    o.setName("embed").setDescription("Gửi dưới dạng embed")
   )
+
+  .addStringOption(o => o.setName("title").setDescription("Tiêu đề embed"))
+  .addStringOption(o => o.setName("author").setDescription("Author embed"))
+  .addStringOption(o => o.setName("footer").setDescription("Footer embed"))
+  .addStringOption(o => o.setName("color").setDescription("Màu HEX"))
+  .addStringOption(o => o.setName("image").setDescription("Link ảnh embed"))
+  .addStringOption(o => o.setName("thumbnail").setDescription("Thumbnail embed"))
 
   .addChannelOption(o =>
     o.setName("channel")
-      .setDescription("Kênh gửi (mặc định: kênh hiện tại)")
-      .addChannelTypes(ChannelType.GuildText)
+      .setDescription("Kênh gửi")
+      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+  )
+
+  .addBooleanOption(o => o.setName("everyone").setDescription("Mention @everyone"))
+  .addBooleanOption(o => o.setName("here").setDescription("Mention @here"))
+  .addUserOption(o => o.setName("mention_user").setDescription("Mention user"))
+  .addRoleOption(o => o.setName("mention_role").setDescription("Mention role"))
+
+  .addIntegerOption(o =>
+    o.setName("delay")
+      .setDescription("Delay trước khi gửi (giây)")
+      .setMinValue(0).setMaxValue(CONFIG.MAX_DELAY)
+  )
+
+  .addIntegerOption(o =>
+    o.setName("spam")
+      .setDescription("Số lần gửi")
+      .setMinValue(1).setMaxValue(CONFIG.MAX_SPAM)
+  )
+
+  .addIntegerOption(o =>
+    o.setName("interval")
+      .setDescription("Khoảng cách mỗi lần gửi (giây)")
+      .setMinValue(1).setMaxValue(CONFIG.MAX_INTERVAL)
   )
 
   .addBooleanOption(o =>
-    o.setName("everyone")
-      .setDescription("Mention @everyone")
-  )
-
-  .addBooleanOption(o =>
-    o.setName("here")
-      .setDescription("Mention @here")
-  )
-
-  .addUserOption(o =>
-    o.setName("mention_user")
-      .setDescription("Mention 1 người dùng")
-  )
-
-  .addRoleOption(o =>
-    o.setName("mention_role")
-      .setDescription("Mention 1 role")
-  )
-
-  .addStringOption(o =>
-    o.setName("title")
-      .setDescription("Tiêu đề embed")
-  )
-
-  .addStringOption(o =>
-    o.setName("color")
-      .setDescription("Màu embed HEX (#ff0000)")
+    o.setName("random_interval")
+      .setDescription("Random interval mỗi lần gửi")
   )
 
   .addIntegerOption(o =>
     o.setName("delete_after")
-      .setDescription("Tự xoá sau X giây (tối đa 3600)")
-      .setMinValue(5)
-      .setMaxValue(CONFIG.MAX_DELETE_TIME)
-  );
+      .setDescription("Xoá sau X giây")
+      .setMinValue(5).setMaxValue(CONFIG.MAX_DELETE)
+  )
 
-/* ========================================================================================
- * EXECUTE
- * ====================================================================================== */
+  .addBooleanOption(o => o.setName("pin").setDescription("Pin message"))
+  .addBooleanOption(o => o.setName("crosspost").setDescription("Crosspost nếu là News"))
+  .addStringOption(o => o.setName("react").setDescription("React emoji (🔥,❤️,...)"));
+
+/* ===================================================================================== */
+/* EXECUTE */
+/* ===================================================================================== */
 
 export async function execute(interaction) {
-  try {
-    /* ================= PERMISSION ================= */
+  await interaction.deferReply({ ephemeral: true });
 
-    if (!hasPermission(interaction)) {
-      return interaction.reply({
-        content: "❌ Chỉ **Admin** mới được dùng lệnh này.",
-        ephemeral: true,
+  /* ================= OPTIONS ================= */
+
+  let text = interaction.options.getString("message").slice(0, CONFIG.MAX_TEXT);
+  const useEmbed = interaction.options.getBoolean("embed") ?? false;
+
+  const title = interaction.options.getString("title");
+  const author = interaction.options.getString("author");
+  const footer = interaction.options.getString("footer");
+  const colorInput = interaction.options.getString("color");
+  const image = interaction.options.getString("image");
+  const thumbnail = interaction.options.getString("thumbnail");
+
+  const channel = interaction.options.getChannel("channel") || interaction.channel;
+
+  const mentionEveryone = interaction.options.getBoolean("everyone") ?? false;
+  const mentionHere = interaction.options.getBoolean("here") ?? false;
+  const mentionUser = interaction.options.getUser("mention_user");
+  const mentionRole = interaction.options.getRole("mention_role");
+
+  const delay = interaction.options.getInteger("delay") || 0;
+  const spam = interaction.options.getInteger("spam") || 1;
+  const interval = interaction.options.getInteger("interval") || 2;
+  const randomInterval = interaction.options.getBoolean("random_interval") ?? false;
+
+  const deleteAfter = interaction.options.getInteger("delete_after");
+  const pin = interaction.options.getBoolean("pin") ?? false;
+  const crosspost = interaction.options.getBoolean("crosspost") ?? false;
+  const react = interaction.options.getString("react");
+
+  /* ================= PERMISSION CHECK ================= */
+
+  if (!channel.isTextBased()) {
+    return interaction.editReply("❌ Kênh không hỗ trợ gửi tin nhắn.");
+  }
+
+  const botPerms = interaction.guild.members.me.permissionsIn(channel);
+  if (!botPerms.has(PermissionFlagsBits.SendMessages)) {
+    return interaction.editReply("❌ Bot không có quyền Send Messages.");
+  }
+
+  /* ================= MENTIONS ================= */
+
+  let mentionText = buildMentionText({
+    everyone: mentionEveryone,
+    here: mentionHere,
+    user: mentionUser,
+    role: mentionRole,
+  });
+
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
+    text = sanitizeMentions(text);
+    mentionText = sanitizeMentions(mentionText);
+  }
+
+  /* ================= PAYLOAD ================= */
+
+  let payload;
+
+  if (useEmbed) {
+    const embed = new EmbedBuilder()
+      .setDescription(text)
+      .setColor(parseHexColor(colorInput))
+      .setTimestamp();
+
+    if (title) embed.setTitle(title);
+    if (author) embed.setAuthor({ name: author });
+    if (footer)
+      embed.setFooter({
+        text: footer,
+        iconURL: interaction.user.displayAvatarURL(),
       });
-    }
+    if (image) embed.setImage(image);
+    if (thumbnail) embed.setThumbnail(thumbnail);
 
-    /* ================= OPTIONS ================= */
+    payload = { content: mentionText || null, embeds: [embed] };
+  } else {
+    payload = { content: `${mentionText ? mentionText + " " : ""}${text}` };
+  }
 
-    const message = interaction.options.getString("message");
-    const useEmbed = interaction.options.getBoolean("embed") ?? false;
+  /* ================= DELAY ================= */
 
-    const channel =
-      interaction.options.getChannel("channel") || interaction.channel;
+  if (delay > 0) await sleep(delay * 1000);
 
-    const mentionEveryone = interaction.options.getBoolean("everyone") ?? false;
-    const mentionHere = interaction.options.getBoolean("here") ?? false;
-    const mentionUser = interaction.options.getUser("mention_user");
-    const mentionRole = interaction.options.getRole("mention_role");
+  /* ================= SEND LOOP ================= */
 
-    const title = interaction.options.getString("title");
-    const colorInput = interaction.options.getString("color");
-    const deleteAfter = interaction.options.getInteger("delete_after");
+  const sentMessages = [];
 
-    /* ================= VALIDATION ================= */
+  for (let i = 0; i < spam; i++) {
+    try {
+      const msg = await channel.send(payload);
+      sentMessages.push(msg);
 
-    if (!channel?.isTextBased()) {
-      return interaction.reply({
-        content: "❌ Kênh không hợp lệ để gửi tin nhắn.",
-        ephemeral: true,
-      });
-    }
+      if (pin && i === 0) {
+        try { await msg.pin(); } catch {}
+      }
 
-    if (mentionEveryone && !canMentionEveryone(interaction)) {
-      return interaction.reply({
-        content: "❌ Bot không có quyền mention @everyone.",
-        ephemeral: true,
-      });
-    }
+      if (crosspost && msg.crosspost) {
+        try { await msg.crosspost(); } catch {}
+      }
 
-    /* ================= BUILD MENTIONS ================= */
+      if (react) {
+        try { await msg.react(react); } catch {}
+      }
 
-    const mentionText = buildMentions({
-      everyone: mentionEveryone,
-      here: mentionHere,
-      user: mentionUser,
-      role: mentionRole,
-    });
+      if (i < spam - 1) {
+        let wait = interval;
+        if (randomInterval) wait = Math.max(1, Math.floor(Math.random() * interval) + 1);
+        await sleep(wait * 1000);
+      }
 
-    /* ================= BUILD PAYLOAD ================= */
-
-    let payload;
-
-    if (useEmbed) {
-      const color = parseHexColor(colorInput);
-
-      const embed = new EmbedBuilder()
-        .setDescription(message)
-        .setColor(color)
-        .setTimestamp()
-        .setFooter({
-          text: `Gửi bởi ${interaction.user.tag}`,
-          iconURL: interaction.user.displayAvatarURL({ dynamic: true }),
-        });
-
-      if (title) embed.setTitle(title);
-
-      payload = {
-        content: mentionText || null,
-        embeds: [embed],
-      };
-    } else {
-      payload = {
-        content: `${mentionText ? mentionText + " " : ""}${message}`,
-      };
-    }
-
-    /* ================= SEND ================= */
-
-    const sentMessage = await channel.send(payload);
-
-    await interaction.reply({
-      content: "✅ Đã gửi tin nhắn thành công.",
-      ephemeral: true,
-    });
-
-    /* ================= AUTO DELETE ================= */
-
-    if (deleteAfter) {
-      setTimeout(async () => {
-        try {
-          await sentMessage.delete();
-        } catch {
-          // message already deleted or missing perms
-        }
-      }, deleteAfter * 1000);
-    }
-
-  } catch (err) {
-    console.error("[SAY COMMAND ERROR]", err);
-
-    if (!interaction.replied) {
-      await interaction.reply({
-        content: "❌ Có lỗi xảy ra khi gửi tin nhắn.",
-        ephemeral: true,
-      });
+    } catch (err) {
+      console.error("[SAY][SEND ERROR]", err);
+      break;
     }
   }
+
+  /* ================= AUTO DELETE ================= */
+
+  if (deleteAfter && sentMessages.length) {
+    setTimeout(() => chunkDelete(sentMessages), deleteAfter * 1000);
+  }
+
+  /* ================= LOG ================= */
+
+  writeLog({
+    user: interaction.user.id,
+    guild: interaction.guild.id,
+    channel: channel.id,
+    spam,
+    delay,
+    interval,
+    embed: useEmbed,
+    time: Date.now(),
+    preview: text.slice(0, 120),
+  });
+
+  /* ================= FINAL ================= */
+
+  return interaction.editReply(`✅ Đã gửi **${sentMessages.length}** tin nhắn thành công.`);
 }
 
-/* ========================================================================================
- * EXPORT
- * ====================================================================================== */
+/* ===================================================================================== */
 
 export default { data, execute };
