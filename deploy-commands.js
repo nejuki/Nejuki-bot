@@ -1,20 +1,19 @@
 /* ============================================================================
-   NEJUKI BOT — OPS DEPLOY SYSTEM :: ENTERPRISE EDITION v2
-   With Error Report + Webhook Log
+   NEJUKI BOT — OPS DEPLOY SYSTEM :: ENTERPRISE EDITION v2 (PATCHED)
+   Universal Command Loader — Accept ALL export styles
 ============================================================================ */
 
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { fileURLToPath, pathToFileURL } from "url";
 import { REST, Routes } from "discord.js";
 import fetch from "node-fetch";
 import readline from "readline";
 import "dotenv/config";
 
-/* ============================================================================
-   COLORS
-============================================================================ */
+/* ============================================================================ */
+/* COLORS */
+/* ============================================================================ */
 const C = {
   r: "\x1b[0m",
   b: "\x1b[1m",
@@ -28,15 +27,15 @@ const C = {
   gray: "\x1b[90m",
 };
 
-/* ============================================================================
-   TIME
-============================================================================ */
+/* ============================================================================ */
+/* TIME */
+/* ============================================================================ */
 const now = () => new Date().toLocaleTimeString("vi-VN");
 const today = () => new Date().toLocaleDateString("vi-VN");
 
-/* ============================================================================
-   FILE LOGGER
-============================================================================ */
+/* ============================================================================ */
+/* FILE LOGGER */
+/* ============================================================================ */
 const LOG_DIR = path.join(process.cwd(), "logs");
 if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
 const LOG_FILE = path.join(LOG_DIR, `deploy-${Date.now()}.log`);
@@ -44,9 +43,9 @@ const LOG_FILE = path.join(LOG_DIR, `deploy-${Date.now()}.log`);
 const stripColor = t => t.replace(/\x1b\[[0-9;]*m/g, "");
 const fileLog = t => fs.appendFileSync(LOG_FILE, stripColor(t) + "\n");
 
-/* ============================================================================
-   LOGGER
-============================================================================ */
+/* ============================================================================ */
+/* LOGGER */
+/* ============================================================================ */
 function log(level, tag, msg, color = C.gray) {
   const line =
     `${C.gray}${now()}${C.r} ` +
@@ -57,9 +56,9 @@ function log(level, tag, msg, color = C.gray) {
   fileLog(line);
 }
 
-/* ============================================================================
-   BANNER
-============================================================================ */
+/* ============================================================================ */
+/* BANNER */
+/* ============================================================================ */
 function banner() {
   console.clear();
   console.log(
@@ -75,9 +74,9 @@ ${C.r}`
   );
 }
 
-/* ============================================================================
-   PROGRESS
-============================================================================ */
+/* ============================================================================ */
+/* PROGRESS */
+/* ============================================================================ */
 function progress(p, label = "") {
   const w = 28;
   const f = Math.round((p / 100) * w);
@@ -88,17 +87,17 @@ function progress(p, label = "") {
   if (p >= 100) process.stdout.write("\n");
 }
 
-/* ============================================================================
-   FLAGS
-============================================================================ */
+/* ============================================================================ */
+/* FLAGS */
+/* ============================================================================ */
 const FLAGS = process.argv.slice(2);
 const MODE_GUILD = FLAGS.includes("--guild");
 const MODE_DRY = FLAGS.includes("--dry");
 const MODE_EXPORT = FLAGS.includes("--export");
 
-/* ============================================================================
-   ENV
-============================================================================ */
+/* ============================================================================ */
+/* ENV */
+/* ============================================================================ */
 banner();
 log("INFO", "BOOT", "Starting OPS Deploy Engine", C.magenta);
 
@@ -114,16 +113,16 @@ if (MODE_GUILD && !GUILD_ID) {
   process.exit(1);
 }
 
-/* ============================================================================
-   PATH
-============================================================================ */
+/* ============================================================================ */
+/* PATH */
+/* ============================================================================ */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const COMMANDS_DIR = path.join(__dirname, "commands");
 
-/* ============================================================================
-   SCAN
-============================================================================ */
+/* ============================================================================ */
+/* SCAN */
+/* ============================================================================ */
 function scan(dir) {
   let out = [];
   for (const f of fs.readdirSync(dir)) {
@@ -135,9 +134,36 @@ function scan(dir) {
   return out;
 }
 
-/* ============================================================================
-   META
-============================================================================ */
+/* ============================================================================ */
+/* UNIVERSAL COMMAND RESOLVER */
+/* ============================================================================ */
+function resolveCommand(mod) {
+  if (!mod) return null;
+
+  // default export
+  if (mod.default?.data && typeof mod.default.execute === "function")
+    return mod.default;
+
+  // named exports
+  if (mod.data && typeof mod.execute === "function")
+    return mod;
+
+  // nested command
+  if (mod.command?.data && typeof mod.command.execute === "function")
+    return mod.command;
+
+  // scan all exports
+  for (const k of Object.keys(mod)) {
+    const v = mod[k];
+    if (v?.data && typeof v.execute === "function") return v;
+  }
+
+  return null;
+}
+
+/* ============================================================================ */
+/* META */
+/* ============================================================================ */
 const COMMANDS = [];
 const META = {
   ok: [],
@@ -147,9 +173,9 @@ const META = {
   errors: [],
 };
 
-/* ============================================================================
-   LOAD COMMANDS
-============================================================================ */
+/* ============================================================================ */
+/* LOAD COMMANDS */
+/* ============================================================================ */
 async function loadCommands() {
   log("INFO", "SCAN", "Scanning command directory...", C.cyan);
 
@@ -172,11 +198,23 @@ async function loadCommands() {
 
     try {
       const mod = await import(pathToFileURL(file) + `?v=${Date.now()}`);
-      const cmd = mod.default;
+      const cmd = resolveCommand(mod);
 
-      if (!cmd?.data?.toJSON || typeof cmd.execute !== "function") {
+      if (!cmd) {
         META.invalid.push(rel);
-        log("WARN", "INVALID", rel, C.yellow);
+        log("WARN", "INVALID", `${rel} (no valid export)`, C.yellow);
+        continue;
+      }
+
+      if (!cmd.data || typeof cmd.execute !== "function") {
+        META.invalid.push(rel);
+        log("WARN", "INVALID", `${rel} (missing data/execute)`, C.yellow);
+        continue;
+      }
+
+      if (typeof cmd.data.toJSON !== "function") {
+        META.invalid.push(rel);
+        log("WARN", "INVALID", `${rel} (data is not SlashCommandBuilder)`, C.yellow);
         continue;
       }
 
@@ -184,7 +222,7 @@ async function loadCommands() {
 
       if (!json.name || !json.description) {
         META.invalid.push(rel);
-        log("WARN", "INVALID", rel, C.yellow);
+        log("WARN", "INVALID", `${rel} (invalid slash structure)`, C.yellow);
         continue;
       }
 
@@ -197,24 +235,26 @@ async function loadCommands() {
       nameSet.add(json.name);
       COMMANDS.push(json);
       META.ok.push(json.name);
+
     } catch (err) {
       META.failed.push(rel);
       META.errors.push({ file: rel, error: err.stack || err.message });
-      log("ERROR", "LOAD", `${rel} -> ${err.message}`, C.red);
+      log("ERROR", "LOAD", rel, C.red);
+      log("ERROR", "STACK", err.stack || err.message, C.red);
     }
   }
 
   log("INFO", "LOAD", `Valid commands: ${COMMANDS.length}`, C.green);
 }
 
-/* ============================================================================
-   REST
-============================================================================ */
+/* ============================================================================ */
+/* REST */
+/* ============================================================================ */
 const rest = new REST({ version: "10" }).setToken(TOKEN);
 
-/* ============================================================================
-   FETCH OLD
-============================================================================ */
+/* ============================================================================ */
+/* FETCH OLD */
+/* ============================================================================ */
 async function fetchOld() {
   try {
     const route = MODE_GUILD
@@ -226,9 +266,9 @@ async function fetchOld() {
   }
 }
 
-/* ============================================================================
-   DIFF
-============================================================================ */
+/* ============================================================================ */
+/* DIFF */
+/* ============================================================================ */
 function diff(oldList, newList) {
   const oldNames = new Set(oldList.map(c => c.name));
   const newNames = new Set(newList.map(c => c.name));
@@ -239,9 +279,9 @@ function diff(oldList, newList) {
   };
 }
 
-/* ============================================================================
-   DEPLOY
-============================================================================ */
+/* ============================================================================ */
+/* DEPLOY */
+/* ============================================================================ */
 async function deploy() {
   log("INFO", "MODE", MODE_GUILD ? "GUILD" : "GLOBAL", C.cyan);
   log("INFO", "MODE", MODE_DRY ? "DRY RUN" : "LIVE", MODE_DRY ? C.yellow : C.green);
@@ -257,9 +297,9 @@ async function deploy() {
   return ((Date.now() - start) / 1000).toFixed(2);
 }
 
-/* ============================================================================
-   EXPORT
-============================================================================ */
+/* ============================================================================ */
+/* EXPORT */
+/* ============================================================================ */
 function exportJSON(diffData, time) {
   if (!MODE_EXPORT) return;
 
@@ -277,9 +317,9 @@ function exportJSON(diffData, time) {
   log("INFO", "EXPORT", `Saved -> ${file}`, C.green);
 }
 
-/* ============================================================================
-   WEBHOOK REPORT
-============================================================================ */
+/* ============================================================================ */
+/* WEBHOOK REPORT */
+/* ============================================================================ */
 async function webhookReport(time, diffData) {
   if (!DEPLOY_WEBHOOK) return;
 
@@ -302,10 +342,7 @@ async function webhookReport(time, diffData) {
           { name: "Removed", value: diffData.removed.join(", ") || "None" },
           { name: "Invalid", value: String(META.invalid.length), inline: true },
           { name: "Failed", value: String(META.failed.length), inline: true },
-          {
-            name: "Error Files",
-            value: errPreview || "None",
-          },
+          { name: "Error Files", value: errPreview || "None" },
         ],
         footer: { text: today() },
         timestamp: new Date().toISOString(),
@@ -320,14 +357,14 @@ async function webhookReport(time, diffData) {
       body: JSON.stringify(payload),
     });
     log("INFO", "WEBHOOK", "Report sent", C.green);
-  } catch (err) {
+  } catch {
     log("WARN", "WEBHOOK", "Send failed", C.yellow);
   }
 }
 
-/* ============================================================================
-   FINAL REPORT
-============================================================================ */
+/* ============================================================================ */
+/* FINAL REPORT */
+/* ============================================================================ */
 function report(time, diffData) {
   console.log("\n");
   log("INFO", "REPORT", "Deployment Summary", C.cyan);
@@ -341,9 +378,9 @@ function report(time, diffData) {
   console.log("\n");
 }
 
-/* ============================================================================
-   PIPELINE
-============================================================================ */
+/* ============================================================================ */
+/* PIPELINE */
+/* ============================================================================ */
 (async () => {
   const startAll = Date.now();
 

@@ -1,5 +1,7 @@
 /* ============================================================
- * NEJUKI BOT — OPS CORE RUNTIME vNEXT
+ * NEJUKI BOT — OPS CORE RUNTIME vNEXT+
+ * Discord.js v14 | Node v24 | ESM
+ * Voice 24/7 | Auto Rejoin | Multi Guild
  * ============================================================ */
 
 import fs from "fs";
@@ -18,6 +20,18 @@ import {
   WebhookClient,
 } from "discord.js";
 
+import {
+  joinVoiceChannel,
+  getVoiceConnection,
+  createAudioPlayer,
+  createAudioResource,
+  AudioPlayerStatus,
+  VoiceConnectionStatus,
+} from "@discordjs/voice";
+
+import prism from "prism-media";
+import { Readable } from "stream";
+
 /* ================= ENV ================= */
 
 dotenv.config();
@@ -25,6 +39,8 @@ dotenv.config();
 const ENV = {
   TOKEN: process.env.TOKEN,
   STATUS_WEBHOOK: process.env.STATUS_WEBHOOK,
+  PREFIX: process.env.PREFIX || "nej!",
+  CUSTOM_STATUS: "discord.gg/dailyvibes",
 };
 
 if (!ENV.TOKEN) {
@@ -89,7 +105,7 @@ function progress(p, label = "") {
   if (p >= 100) process.stdout.write("\n");
 }
 
-async function step(a, b, label, delay = 20) {
+async function step(a, b, label, delay = 12) {
   for (let i = a; i <= b; i++) {
     progress(i, label);
     await new Promise(r => setTimeout(r, delay));
@@ -117,6 +133,7 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildVoiceStates,
   ],
   partials: [Partials.Channel, Partials.Message, Partials.User],
 });
@@ -128,6 +145,7 @@ client.prefix = new Collection();
 
 function scan(dir) {
   let res = [];
+  if (!fs.existsSync(dir)) return res;
   for (const f of fs.readdirSync(dir)) {
     const full = path.join(dir, f);
     const s = fs.statSync(full);
@@ -141,24 +159,24 @@ function scan(dir) {
 
 async function loadPrefix() {
   const dir = path.join(__dirname, "prefix");
+  client.prefix.clear();
   let ok = 0;
-
-  if (!fs.existsSync(dir)) return ok;
 
   for (const f of scan(dir)) {
     try {
       const cmd = await smartImport(f);
       const name = cmd.name || cmd.config?.name;
       const run = cmd.execute || cmd.run;
-
       if (!name || typeof run !== "function") continue;
 
       client.prefix.set(name, { ...cmd, run });
       for (const a of cmd.aliases || []) client.prefix.set(a, { ...cmd, run });
-
       ok++;
-    } catch {}
+    } catch {
+      log("ERR", "PREFIX", path.basename(f), C.red);
+    }
   }
+
   log("LOAD", "PREFIX", `Loaded ${ok}`);
   return ok;
 }
@@ -167,22 +185,23 @@ async function loadPrefix() {
 
 async function loadSlash() {
   const dir = path.join(__dirname, "commands");
+  client.slash.clear();
   let ok = 0;
-
-  if (!fs.existsSync(dir)) return ok;
 
   for (const f of scan(dir)) {
     try {
       const cmd = await smartImport(f);
       const data = cmd.data || cmd.command || cmd.builder;
       const run = cmd.execute || cmd.run;
-
       if (!data?.name || typeof run !== "function") continue;
 
       client.slash.set(data.name, { ...cmd, run });
       ok++;
-    } catch {}
+    } catch {
+      log("ERR", "SLASH", path.basename(f), C.red);
+    }
   }
+
   log("LOAD", "SLASH", `Loaded ${ok}`);
   return ok;
 }
@@ -193,20 +212,20 @@ async function loadEvents() {
   const dir = path.join(__dirname, "events");
   let ok = 0;
 
-  if (!fs.existsSync(dir)) return ok;
-
   for (const f of scan(dir)) {
     try {
       const ev = await smartImport(f);
       const name = ev.name;
       const run = ev.execute || ev.run;
-
       if (!name || typeof run !== "function") continue;
 
       client.on(name, (...a) => run(client, ...a));
       ok++;
-    } catch {}
+    } catch {
+      log("ERR", "EVENT", path.basename(f), C.red);
+    }
   }
+
   log("LOAD", "EVENT", `Loaded ${ok}`);
   return ok;
 }
@@ -215,10 +234,15 @@ async function loadEvents() {
 
 function hotReload() {
   const watch = ["commands", "prefix", "events"].map(d => path.join(__dirname, d));
-  chokidar.watch(watch).on("change", async fp => {
-    log("RELOAD", "HOT", path.basename(fp));
-    if (fp.includes("commands")) await loadSlash();
-    if (fp.includes("prefix")) await loadPrefix();
+
+  chokidar.watch(watch, { ignoreInitial: true }).on("change", async fp => {
+    log("RELOAD", "HOT", path.basename(fp), C.yellow);
+    try {
+      if (fp.includes("commands")) await loadSlash();
+      if (fp.includes("prefix")) await loadPrefix();
+    } catch {
+      log("ERR", "HOT", "Reload failed", C.red);
+    }
   });
 }
 
@@ -228,6 +252,7 @@ client.on("interactionCreate", async i => {
   if (!i.isChatInputCommand()) return;
   const cmd = client.slash.get(i.commandName);
   if (!cmd) return;
+
   try {
     await cmd.run(i, client);
   } catch (e) {
@@ -236,13 +261,14 @@ client.on("interactionCreate", async i => {
   }
 });
 
-const PREFIX = "nej!";
 client.on("messageCreate", async m => {
-  if (m.author.bot || !m.content.startsWith(PREFIX)) return;
-  const args = m.content.slice(PREFIX.length).trim().split(/\s+/);
-  const name = args.shift().toLowerCase();
+  if (m.author.bot || !m.content.startsWith(ENV.PREFIX)) return;
+
+  const args = m.content.slice(ENV.PREFIX.length).trim().split(/\s+/);
+  const name = args.shift()?.toLowerCase();
   const cmd = client.prefix.get(name);
   if (!cmd) return;
+
   try {
     await cmd.run(client, m, args);
   } catch (e) {
@@ -261,15 +287,125 @@ function monitor() {
   }, 30_000);
 }
 
+/* ================= VOICE 24/7 SYSTEM ================= */
+
+const voicePlayers = new Map();
+
+function parseVoiceList() {
+  if (!process.env.VOICE_247) return [];
+  return process.env.VOICE_247
+    .split(",")
+    .map(x => x.trim())
+    .map(p => {
+      const [g, c] = p.split(":");
+      return { guildId: g, channelId: c };
+    })
+    .filter(x => x.guildId && x.channelId);
+}
+
+function createSilentPlayer() {
+  const opus = new prism.opus.Encoder({
+    rate: 48000,
+    channels: 2,
+    frameSize: 960,
+  });
+
+  const silence = Buffer.alloc(3840);
+
+  const stream = new Readable({
+    read() {
+      this.push(silence);
+    },
+  });
+
+  const resource = createAudioResource(stream.pipe(opus));
+  const player = createAudioPlayer();
+  player.play(resource);
+
+  player.on(AudioPlayerStatus.Idle, () => player.play(resource));
+  return player;
+}
+
+async function connectVoice(guildId, channelId) {
+  try {
+    const guild = await client.guilds.fetch(guildId);
+    const channel = await guild.channels.fetch(channelId);
+
+    if (!channel || channel.type !== 2) {
+      log("ERR", "VOICE", `Invalid channel ${channelId}`, C.red);
+      return;
+    }
+
+    let conn = getVoiceConnection(guildId);
+
+    if (!conn) {
+      conn = joinVoiceChannel({
+        channelId: channel.id,
+        guildId: guild.id,
+        adapterCreator: guild.voiceAdapterCreator,
+        selfDeaf: true,
+        selfMute: false,
+      });
+      log("JOIN", "VOICE", `${guild.name} → ${channel.name}`, C.green);
+    }
+
+    let player = voicePlayers.get(guildId);
+    if (!player) {
+      player = createSilentPlayer();
+      voicePlayers.set(guildId, player);
+    }
+
+    conn.subscribe(player);
+
+    conn.on(VoiceConnectionStatus.Disconnected, () => {
+      log("WARN", "VOICE", `Disconnected ${guild.name}`, C.yellow);
+      setTimeout(() => connectVoice(guildId, channelId), 5000);
+    });
+
+    conn.on(VoiceConnectionStatus.Destroyed, () => {
+      log("WARN", "VOICE", `Destroyed ${guild.name}`, C.yellow);
+      setTimeout(() => connectVoice(guildId, channelId), 5000);
+    });
+
+  } catch (e) {
+    log("ERR", "VOICE", `Connect failed ${guildId}`, C.red);
+    console.error(e);
+    setTimeout(() => connectVoice(guildId, channelId), 10_000);
+  }
+}
+
+async function startVoice247() {
+  const list = parseVoiceList();
+  if (!list.length) {
+    log("WARN", "VOICE", "No VOICE_247 config", C.yellow);
+    return;
+  }
+  for (const v of list) await connectVoice(v.guildId, v.channelId);
+}
+
+client.on("voiceStateUpdate", (o, n) => {
+  if (n.member?.id !== client.user.id) return;
+  if (!n.channelId) {
+    log("WARN", "VOICE", "Bot kicked — reconnecting...", C.yellow);
+    startVoice247();
+  }
+});
+
 /* ================= READY ================= */
 
 client.once("ready", async () => {
   log("READY", "CLIENT", client.user.tag, C.green);
+
   client.user.setPresence({
-    activities: [{ name: "DailyVibes", type: ActivityType.Listening }],
     status: "dnd",
+    activities: [
+      { name: ENV.CUSTOM_STATUS, type: ActivityType.Custom },
+      { name: "DailyVibes", type: ActivityType.Listening },
+    ],
   });
+
   monitor();
+  await startVoice247();
 
   if (ENV.STATUS_WEBHOOK) {
     try {
