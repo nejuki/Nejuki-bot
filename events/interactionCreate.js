@@ -63,5 +63,4 @@ export default {
     }
   }
 };
-import { handleJobButtons } from "./commands/newjob.js";
-await handleJobButtons(interaction);
+
