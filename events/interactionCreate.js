@@ -3,17 +3,18 @@ import { Events, InteractionType, MessageFlags } from "discord.js";
 export default {
   name: Events.InteractionCreate,
 
-  async execute(interaction, client) {
+  async execute(interaction) {
+    const client = interaction.client;
+
     try {
       /* =============================
          SLASH COMMAND
       ============================== */
       if (interaction.isChatInputCommand()) {
-        const command = client.commands.get(interaction.commandName);
+        const command = client.slash.get(interaction.commandName);
         if (!command) return;
 
-        // Không ACK ở đây – giao quyền cho command
-        await command.execute(interaction, client);
+        await command.run(interaction, client);
         return;
       }
 
@@ -21,7 +22,7 @@ export default {
          AUTOCOMPLETE
       ============================== */
       if (interaction.type === InteractionType.ApplicationCommandAutocomplete) {
-        const command = client.commands.get(interaction.commandName);
+        const command = client.slash.get(interaction.commandName);
         if (!command?.autocomplete) return;
 
         await command.autocomplete(interaction, client);
@@ -32,9 +33,7 @@ export default {
          BUTTON
       ============================== */
       if (interaction.isButton()) {
-        // Button handler gắn trực tiếp trong command
-        if (interaction.customId?.startsWith("global:")) return;
-
+        // xử lý trong command / router riêng
         return;
       }
 
@@ -42,25 +41,21 @@ export default {
          MODAL
       ============================== */
       if (interaction.isModalSubmit()) {
-        // Modal được xử lý trong command
+        // xử lý trong command
         return;
       }
 
     } catch (error) {
       console.error("[interactionCreate ERROR]", error);
 
-      /* =============================
-         SAFE ERROR RESPONSE
-      ============================== */
       if (!interaction.deferred && !interaction.replied) {
         try {
           await interaction.reply({
             content: "❌ Đã xảy ra lỗi khi xử lý tương tác.",
-            flags: MessageFlags.Ephemeral
+            flags: MessageFlags.Ephemeral,
           });
-        } catch (_) {}
+        } catch {}
       }
     }
-  }
+  },
 };
-
